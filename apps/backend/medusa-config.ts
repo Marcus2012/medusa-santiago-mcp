@@ -9,6 +9,8 @@ const env = readEnvironment(process.env)
 module.exports = defineConfig({
   projectConfig: {
     databaseUrl: env.databaseUrl,
+    // Medusa 2.25.6 forwards connection.ssl to Knex/pg; APP_DB_TLS_CA is read
+    // by readEnvironment, which also removes conflicting URL sslmode options.
     databaseDriverOptions: env.databaseDriverOptions,
     redisUrl: env.redisUrl,
     workerMode: env.workerMode,

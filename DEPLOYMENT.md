@@ -26,6 +26,110 @@ Primer despliegue con `APP_MAINTENANCE_MODE=true`: contenedor operativo para Ter
 
 Migraciones **no ejecutadas** ni autorizadas por este cambio. La preparación local no toca servidores/BD, no publica GitHub y no modifica servicios existentes. La comprobación TLS/CA/SAN Railway, construcción/arranque de la imagen Linux y pruebas remotas siguen pendientes del operador autorizado. `shared` y Redis TCP privado están limitados a `APP_DEMO_MODE=true`; no se debilita TLS PostgreSQL.
 
+## Corrección PostgreSQL TLS — 2026-12-29
+
+`SELF_SIGNED_CERT_IN_CHAIN` indica que el cliente no confía en la cadena que recibe. No demuestra por sí solo qué certificado usa la instancia ni si su hostname es válido. La corrección requiere la CA auténtica de **esa base de datos**, además de desplegar esta configuración.
+
+Los errores posteriores `Pg connection failed` y `Knex: Timeout acquiring a connection` son compatibles con un pool que no consigue abrir conexiones por ese fallo TLS. No aumentar el pool ni el timeout como corrección de confianza. Let's Encrypt del dominio Medusa termina el HTTPS de navegador/proxy; PostgreSQL TCP presenta un certificado distinto, emitido por su propia CA.
+
+`medusa-config.ts` llama a `readEnvironment` (`apps/backend/src/lib/environment.ts`) y pasa `databaseUrl` y `databaseDriverOptions` a Medusa. En la versión instalada 2.25.6, `pgConnectionLoader`/`ModulesSdkUtils.createPgConnection` toman `databaseDriverOptions.connection.ssl` y lo entregan a Knex; Knex lo pasa a `pg.Client`. El anidamiento actual es correcto. No se modifican dependencias ni módulos comerciales.
+
+`APP_DB_TLS_ENABLED` es una variable propia: acepta `true`/`false`, recorta espacios y rechaza `1`, `0`, `TRUE` u otros valores. Ausente o vacía usa `true` en `NODE_ENV=production`, `false` en desarrollo. Producción y bases remotas requieren TLS; PostgreSQL local de desarrollo permite `false` sin CA.
+
+`APP_DB_TLS_CA` también es propia. Acepta uno o varios certificados PEM, con saltos reales, `\n` o `\r\n` escapados. Se normalizan los saltos, se valida cada certificado y se pasa `ssl: { ca, rejectUnauthorized: true }`. Se conserva la comprobación predeterminada de hostname de Node/pg. Una CA malformada falla antes de intentar conectar, sin mostrar contenido ni rutas. Sin CA explícita se usa la confianza pública de Node. `APP_DB_TLS_CA_PATH` sigue siendo alternativa para un archivo montado; no definir ambas fuentes. No se acepta CA con TLS desactivado.
+
+### Variables exactas en Coolify
+
+En el recurso Medusa, configurar **Runtime=true, Buildtime=false** y **Is Literal=true** para URL/PEM/secretos. Pegar el PEM en Normal view, sin comillas exteriores. Mantener los secretos JWT/cookie, CORS y el resto de variables existentes de la plantilla.
+
+| Variable | Valor |
+| --- | --- |
+| `NODE_ENV` | `production` |
+| `PORT` | `9000` |
+| `DATABASE_URL` | URL **pública TCP** del servicio PostgreSQL Railway, con usuario, contraseña codificada, host, puerto y base reales; preferiblemente sin parámetros SSL |
+| `APP_DB_TLS_ENABLED` | `true` |
+| `APP_DB_TLS_CA` | PEM auténtico completo, desde `-----BEGIN CERTIFICATE-----` hasta `-----END CERTIFICATE-----`, incluidos delimitadores; puede ser un bundle |
+| `APP_DB_TLS_CA_PATH` | Vacío u omitido cuando se usa CA inline |
+| `APP_DB_POOL_MIN` / `APP_DB_POOL_MAX` | `0` / `5` |
+| `MEDUSA_WORKER_MODE` | `shared` |
+| `APP_DEMO_MODE` | `true` (requisito existente para `shared` en producción) |
+| `REDIS_URL` | Conservar el Redis externo al proceso Medusa ya configurado; los overrides Redis existentes se conservan |
+| `APP_REDIS_ALLOW_PRIVATE_PLAINTEXT` | Conservar: `false` para `rediss://`; `true` únicamente en la excepción demo autenticada de red privada Coolify |
+| `APP_MAINTENANCE_MODE` | Conservar el estado operativo; una instancia ya migrada debe usar `false` para arrancar Medusa |
+
+Para esta aplicación, conservar además `DISABLE_MEDUSA_ADMIN=false`, `APP_PUBLIC_URL=https://commerce.articulosreligiososgarpe.com`, `ADMIN_CORS=https://commerce.articulosreligiososgarpe.com` y `STORE_CORS`/`AUTH_CORS=https://articulosreligiososgarpe.com,https://commerce.articulosreligiososgarpe.com`. `JWT_SECRET` y `COOKIE_SECRET` deben ser diferentes, aleatorios y de al menos 32 caracteres; rotar los valores previamente expuestos. Los overrides `CACHE_REDIS_URL`, `EVENTS_REDIS_URL`, `WE_REDIS_URL` y `LOCKING_REDIS_URL` vacíos heredan el `REDIS_URL` privado autenticado actual.
+
+**Evitar el error de Coolify «The key must start with a letter…»:** en **Normal view**, Name/Key es únicamente `APP_DB_TLS_CA` y Value es el PEM completo, sin comillas exteriores. No pegar líneas PEM sueltas en el editor masivo: pueden interpretarse como nombres de variables. Si se usa el editor masivo, mantener el valor en una sola línea con `\n` escapados. No poner barras `\` al final de líneas ni escapar `https://` o `redis://`. Los secretos de las plantillas permanecen vacíos: no subir el `.env` real.
+
+No establecer `NODE_TLS_REJECT_UNAUTHORIZED=0`. Mantener el healthcheck `node /app/ops/healthcheck.cjs`, el puerto 9000 y el comando de inicio de la imagen.
+
+**Conflictos de URL:** `pg` puede reemplazar el objeto `ssl` al interpretar `sslmode`, `sslcert`, `sslkey` o `sslrootcert` de `DATABASE_URL`, perdiendo la CA explícita. La aplicación acepta un único `sslmode=require`, `verify-ca` o `verify-full` y lo elimina **antes** de pasarlo al driver, aplicando siempre validación de cadena **y hostname**. Rechaza modos inseguros, duplicados y otros parámetros `ssl*`; usar las variables `APP_DB_TLS_*`. Se conservan parámetros ajenos a SSL, como `application_name`. No agregar `sslrootcert` a la URL.
+
+### Obtener la CA correspondiente sin cambiar Railway
+
+Estos pasos los realiza el operador autorizado; esta entrega no accede a Railway ni ejecuta consultas allí.
+
+1. Abrir el servicio PostgreSQL correcto en el proyecto/entorno Railway autenticado y confirmar la imagen y versión desplegadas. Solicitar al administrador la CA que firma el certificado servidor de esa instancia. No existe un PEM universal que pueda deducirse de la URL.
+2. En una sesión administrativa ya confiable, consultar `SHOW ssl;`, `SHOW ssl_cert_file;` y `SHOW data_directory;` para identificar el certificado servidor activo. `SHOW ssl_ca_file;` puede orientar, pero ese parámetro configura confianza de certificados de **clientes** y no garantiza que sea la CA que firma al servidor.
+3. La imagen oficial `railwayapp-templates/postgres-ssl` consultada guarda su CA pública en `/var/lib/postgresql/data/certs/root.crt`. **Solo si la imagen desplegada y su configuración confirman esa ruta**, leer desde el shell autenticado del servicio: `cat /var/lib/postgresql/data/certs/root.crt`. Otras versiones/imágenes pueden usar rutas distintas: obtener la ruta real del administrador/configuración, sin sustituir ni regenerar certificados. Copiar únicamente los bloques PEM públicos; nunca `root.key`, `server.key` ni otras llaves privadas. Si hay intermediarias, incluir el bundle público indicado por el administrador.
+4. Comprobar huella SHA-256 y vigencia con el administrador por un canal confiable (`openssl x509 -in railway-ca.pem -noout -fingerprint -sha256 -dates`). El certificado servidor debe estar firmado por esa CA y sus SAN deben cubrir el host público TCP de `DATABASE_URL`. En imágenes antiguas puede faltar ese nombre; añadir una CA no corrige `ERR_TLS_CERT_ALTNAME_INVALID`. En ese caso el administrador debe preparar un certificado válido para el endpoint, con aprobación separada antes de cambiar el servicio.
+5. Pegar el PEM en `APP_DB_TLS_CA` en Coolify y volver a desplegar la imagen que contiene el cambio. No ejecutar migraciones para corregir confianza TLS. Tras la aprobación de acceso remoto, usar el preflight de [COOLIFY_RUNBOOK.md](docs/COOLIFY_RUNBOOK.md#5-railway-y-tls-confirmar-antes-de-migrar), comprobar TLS activo y luego `/health` y logs sin imprimir credenciales. El healthcheck permanece habilitado.
+
+No confiar automáticamente en certificados obtenidos con `openssl s_client` desde una conexión sin verificar: pueden servir para diagnóstico, pero no establecen por sí solos una CA auténtica. Tampoco copiar el certificado HTTPS del panel Railway: no corresponde al PostgreSQL TCP.
+
+### Acceso concreto a la CA en Railway
+
+En el servicio **Postgres** de Railway, si **Console** ofrece un editor SQL autenticado, la imagen oficial documenta esta consulta de solo lectura con privilegios de administrador:
+
+```sql
+SELECT pg_read_file('/var/lib/postgresql/data/certs/root.crt') AS postgres_ca_pem;
+```
+
+Copiar el valor de la celda, sin cabeceras ni formato JSON/CSV. Si el editor no permite SQL, falta permiso o la ruta no existe, usar el shell autenticado del servicio o consultar al administrador. No ejecutar `cat` en un editor SQL ni en la terminal de Medusa: el archivo pertenece al contenedor PostgreSQL de Railway.
+
+Con Railway CLI **ya instalado** y autenticado, el operador puede abrir el contenedor exacto (sustituir `ID_PROYECTO` por el ID del proyecto y confirmar servicio/entorno):
+
+```sh
+railway ssh --project ID_PROYECTO --environment production --service Postgres
+```
+
+Dentro del contenedor Railway:
+
+```sh
+cat /var/lib/postgresql/data/certs/root.crt
+openssl x509 -in /var/lib/postgresql/data/certs/root.crt -noout -fingerprint -sha256 -dates
+```
+
+Las versiones recientes de la imagen también registran la huella de la CA al iniciar. Contrastarla con los logs del despliegue en Railway autenticado. Si se consulta el certificado servidor activo (ruta confirmada mediante `SHOW ssl_cert_file;`), el administrador puede validar cadena y host con `openssl verify -CAfile /var/lib/postgresql/data/certs/root.crt -verify_hostname HOST_PUBLICO_TCP /ruta/real/server.crt`. Si falla, no cambiar la confianza del cliente a ciegas: confirmar CA, cadena, vigencia y SAN. Este procedimiento no requiere cambiar variables, reiniciar ni migrar Railway.
+
+Fuentes: [Railway postgres-ssl: Verifying the server](https://github.com/railwayapp-templates/postgres-ssl#verifying-the-server), [Railway CLI ssh](https://docs.railway.com/cli/ssh), consultadas el 2026-12-29. La imagen exacta desplegada puede ser anterior a la rama principal; confirmar rutas y material activo antes de copiar.
+
+### Diagnóstico de la imagen desplegada y criterio de cierre
+
+El Dockerfile copia **la aplicación compilada** desde `.medusa/server`. Actualizar el archivo TypeScript local o guardar variables no actualiza una imagen ya construida. Confirmar que Coolify construye el commit que contiene los cambios y crear un nuevo despliegue. Este trabajo no hace commit/push ni modifica el servicio remoto.
+
+No se incorpora la CA privada de Railway a la imagen ni se instala un certificado global: Node tiene un almacén público incorporado, y `ssl.ca` configura la confianza específica de PostgreSQL en runtime. Instalar `ca-certificates` del sistema por sí solo no agrega la CA privada de esta instancia. `APP_DB_TLS_CA_PATH`, si se usa, debe apuntar a un archivo montado y legible por UID 1000; `.dockerignore` excluye `.pem` y `.key`.
+
+En la Terminal de **Medusa en Coolify**, esta comprobación nueva carga el `medusa-config.js` compilado y las implementaciones reales Medusa/Knex/pg, **sin conectar a PostgreSQL ni Redis**:
+
+```sh
+node /app/ops/db-config-check.cjs
+```
+
+Debe mostrar `connectionAttempted: false`, `rejectUnauthorized: true`, `customCaCount` mayor que cero para la CA privada y `caCertificates[].fingerprint256` igual a la huella obtenida por la vía administrativa de Railway. También muestra el host/puerto efectivos y `workerMode: shared`, sin usuario, contraseña, URL ni contenido PEM. Si indica cero CA personalizadas, el PEM no llega a la configuración de esa imagen. Si el script no existe, esa imagen no contiene la entrega actual. Esta comprobación no valida el certificado **remoto**.
+
+Después, el operador autorizado ejecuta el preflight existente, que abre una sesión con verificación TLS y consulta únicamente su estado SSL, además de Redis PING:
+
+```sh
+node /app/ops/runtime.cjs preflight --approve --expect-host HOST_PUBLICO_TCP --expect-database NOMBRE_BASE
+```
+
+Usar el host/base reales de `DATABASE_URL`; no pegar credenciales en comandos ni logs. El cierre requiere preflight exitoso, `APP_MAINTENANCE_MODE=false`, `/health` de Medusa respondiendo 200 y ausencia de errores TLS/pool durante el arranque. Si la aplicación no permanece activa para abrir Terminal, usar mantenimiento temporal siguiendo el runbook: `/health` sigue respondiendo 503 y nunca representa la API como lista. No se desactiva el healthcheck. No ejecutar migraciones para solucionar TLS.
+
+Mantener `shared` y Redis privado actual conserva el perfil **demo autorizado** (`APP_DEMO_MODE=true`); no equivale a aprobar checkout comercial. La continuidad de workers, recursos/recuperación y pruebas críticas de operación siguen sujetas a `SECURITY.md`/`ROADMAP.md` antes de habilitar cobros reales.
+
+Fuentes oficiales consultadas el 2026-12-29: [Medusa databaseDriverOptions](https://docs.medusajs.com/learn/configurations/medusa-config#databasedriveroptions), [pg: SSL y precedencia de connectionString](https://node-postgres.com/features/ssl), [Railway: PostgreSQL](https://docs.railway.com/databases/postgresql) y [script de certificados de la imagen Railway](https://github.com/railwayapp-templates/postgres-ssl/blob/main/init-ssl.sh). La revisión del código instalado fija el comportamiento a Medusa 2.25.6; la rama principal de la imagen Railway puede diferir de la instancia desplegada.
+
 ## Historial del plan local/Cloud Run — 2026-12-28 (sustituido)
 
 El texto siguiente conserva decisiones previas para trazabilidad. No es el procedimiento vigente ni requiere instalar Docker Desktop. Para desplegar, seguir la guía Coolify enlazada arriba.

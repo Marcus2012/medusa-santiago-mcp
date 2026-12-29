@@ -1,4 +1,5 @@
 import { readFileSync } from "node:fs"
+import { X509Certificate } from "node:crypto"
 import { MedusaError } from "@medusajs/framework/utils"
 
 type Environment = Record<string, string | undefined>
@@ -10,7 +11,7 @@ function required(env: Environment, name: string): string {
 }
 
 function flag(env: Environment, name: string, fallback = false): boolean {
-  const value = env[name]
+  const value = env[name]?.trim()
   if (value === undefined || value === "") return fallback
   if (value !== "true" && value !== "false") {
     throw new MedusaError(MedusaError.Types.INVALID_ARGUMENT, `${name} must be true or false`)
@@ -42,6 +43,30 @@ function url(value: string, name: string, protocols: string[]): URL {
   return parsed
 }
 
+function databaseCa(env: Environment, tls: boolean): string | undefined {
+  const path = env.APP_DB_TLS_CA_PATH?.trim()
+  const inline = env.APP_DB_TLS_CA?.replace(/\\r\\n/g, "\n").replace(/\\n/g, "\n").trim()
+  if (path && inline) {
+    throw new MedusaError(MedusaError.Types.INVALID_ARGUMENT, "Set APP_DB_TLS_CA or APP_DB_TLS_CA_PATH, not both")
+  }
+  if (!path && !inline) return undefined // Use Node's trusted public CAs.
+  if (!tls) {
+    throw new MedusaError(MedusaError.Types.INVALID_ARGUMENT, "APP_DB_TLS_CA requires APP_DB_TLS_ENABLED=true")
+  }
+  try {
+    const ca = (path ? readFileSync(path, "utf8") : inline!).replace(/\r\n/g, "\n").trim()
+    const certificates = ca.match(/-----BEGIN CERTIFICATE-----[\s\S]*?-----END CERTIFICATE-----/g)
+    if (!certificates?.length || ca.replace(/-----BEGIN CERTIFICATE-----[\s\S]*?-----END CERTIFICATE-----/g, "").trim()) {
+      throw new MedusaError(MedusaError.Types.INVALID_ARGUMENT, "Expected PEM certificates only")
+    }
+    for (const certificate of certificates) new X509Certificate(certificate)
+    return ca
+  } catch {
+    // Do not expose certificate contents, file paths or underlying parser errors.
+    throw new MedusaError(MedusaError.Types.INVALID_ARGUMENT, "APP_DB_TLS_CA / APP_DB_TLS_CA_PATH must provide readable PEM certificates")
+  }
+}
+
 export function readEnvironment(env: Environment) {
   const production = env.NODE_ENV === "production"
   const demo = flag(env, "APP_DEMO_MODE")
@@ -52,7 +77,7 @@ export function readEnvironment(env: Environment) {
   if (sslParameters.length) {
     // node-postgres URL SSL options can replace the explicit verified TLS object.
     // Accept common Railway URLs, but keep verification under our configuration.
-    if (!tls || sslParameters.some((key) => key !== "sslmode") ||
+    if (!tls || sslParameters.length !== 1 || sslParameters.some((key) => key !== "sslmode") ||
         !["require", "verify-ca", "verify-full"].includes(database.searchParams.get("sslmode") || "")) {
       throw new MedusaError(MedusaError.Types.INVALID_ARGUMENT, "Use verified APP_DB_TLS configuration; unsupported DATABASE_URL SSL options")
     }
@@ -122,13 +147,9 @@ export function readEnvironment(env: Environment) {
   if (production && workerMode === "shared" && !demo) {
     throw new MedusaError(MedusaError.Types.INVALID_ARGUMENT, "Production requires separate server and worker modes unless APP_DEMO_MODE=true")
   }
-  const caPath = env.APP_DB_TLS_CA_PATH
-  const caInline = env.APP_DB_TLS_CA?.replace(/\\n/g, "\n")
-  if (caPath && caInline) {
-    throw new MedusaError(MedusaError.Types.INVALID_ARGUMENT, "Set APP_DB_TLS_CA or APP_DB_TLS_CA_PATH, not both")
-  }
+  const ca = databaseCa(env, tls)
   const ssl = tls
-    ? { rejectUnauthorized: true, ...(caPath ? { ca: readFileSync(caPath, "utf8") } : caInline ? { ca: caInline } : {}) }
+    ? { rejectUnauthorized: true, ...(ca ? { ca } : {}) }
     : false
   const publicUrl = production ? required(env, "APP_PUBLIC_URL") : env.APP_PUBLIC_URL || "http://localhost:9000"
   const publicOrigin = url(publicUrl, "APP_PUBLIC_URL", production ? ["https:"] : ["http:", "https:"])

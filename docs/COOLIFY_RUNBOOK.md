@@ -142,6 +142,8 @@ El código permite `sslmode=require`, `verify-ca` o `verify-full`, los retira de
 
 Una imagen PostgreSQL «SSL enabled» **no demuestra** que su certificado sea confiable para el hostname público. Si hay CA privada/autofirmada, obtenerla desde una fuente administrativa confiable y configurar CA inline/mount. La CA y el nombre/SAN del certificado deben corresponder al endpoint. Si falla confianza o hostname, **no** usar `rejectUnauthorized=false` ni `NODE_TLS_REJECT_UNAUTHORIZED=0`; resolver la configuración con quien administra Railway. Esta compatibilidad no puede verificarse sin acceso autorizado al endpoint.
 
+Procedimiento SQL/SSH para extraer la CA desde Railway autenticado, configuración de Coolify sin errores de Key y diagnóstico **sin conexión** de la imagen compilada: [corrección TLS en DEPLOYMENT.md](../DEPLOYMENT.md#corrección-postgresql-tls--2026-12-29). El comando `node /app/ops/db-config-check.cjs` permite comparar la huella de la CA cargada con Railway antes de intentar el preflight. Let's Encrypt del dominio HTTPS no sustituye la CA PostgreSQL.
+
 Confirmar también que la base está dedicada a Medusa y que un backup/restauración están disponibles antes de aplicar esquema sobre producción existente. No inferir que Railway está vacío. Fuente: [PostgreSQL Railway](https://docs.railway.com/databases/postgresql).
 
 ## 6. Volumen de imágenes para la demo

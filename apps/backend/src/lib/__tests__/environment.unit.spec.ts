@@ -1,4 +1,11 @@
 import { readEnvironment } from "../environment"
+import { rootCertificates } from "node:tls"
+import { mkdtempSync, writeFileSync, rmSync } from "node:fs"
+import { join } from "node:path"
+import { tmpdir } from "node:os"
+import { ModulesSdkUtils } from "@medusajs/framework/utils"
+
+const caPem = rootCertificates[0].trim()
 
 const local = () => ({
   NODE_ENV: "development",
@@ -101,10 +108,65 @@ describe("environment security boundaries", () => {
     expect(() => readEnvironment({ ...production(), APP_DEMO_MODE: "true", APP_DB_TLS_ENABLED: "false" })).toThrow("TLS")
   })
   it("supports inline CA and rejects conflicting CA sources", () => {
-    const ca = "-----BEGIN CERTIFICATE-----\\nfixture\\n-----END CERTIFICATE-----"
+    const ca = caPem.replace(/\n/g, "\\n")
     const config = readEnvironment({ ...production(), APP_DB_TLS_CA: ca })
     expect(config.databaseDriverOptions.connection.ssl).toEqual({ rejectUnauthorized: true, ca: ca.replace(/\\n/g, "\n") })
     expect(() => readEnvironment({ ...production(), APP_DB_TLS_CA: ca, APP_DB_TLS_CA_PATH: "unused.pem" })).toThrow("not both")
+  })
+  it.each([caPem, caPem.replace(/\n/g, "\r\n"), caPem.replace(/\n/g, "\\r\\n")])("normalizes multiline CA certificates", (ca) => {
+    expect(readEnvironment({ ...production(), APP_DB_TLS_CA: `  ${ca}  ` }).databaseDriverOptions.connection.ssl)
+      .toEqual({ rejectUnauthorized: true, ca: caPem })
+  })
+  it("supports a PEM bundle and a mounted CA file", () => {
+    const directory = mkdtempSync(join(tmpdir(), "medusa-ca-"))
+    try {
+      const path = join(directory, "ca.pem")
+      const ca = `${caPem}\n${rootCertificates[1].trim()}`
+      writeFileSync(path, ca)
+      expect(readEnvironment({ ...production(), APP_DB_TLS_CA_PATH: path, APP_DB_TLS_CA: "  " }).databaseDriverOptions.connection.ssl)
+        .toEqual({ rejectUnauthorized: true, ca })
+    } finally {
+      rmSync(directory, { recursive: true, force: true })
+    }
+  })
+  it.each(["not-a-certificate", "-----BEGIN CERTIFICATE-----\ninvalid\n-----END CERTIFICATE-----", `${caPem}\nPRIVATE KEY`])("rejects invalid CA without exposing its contents", (ca) => {
+    expect(() => readEnvironment({ ...production(), APP_DB_TLS_CA: ca }))
+      .toThrow("APP_DB_TLS_CA / APP_DB_TLS_CA_PATH must provide readable PEM certificates")
+  })
+  it("rejects unreadable CA files and CA configured with TLS disabled", () => {
+    expect(() => readEnvironment({ ...production(), APP_DB_TLS_CA_PATH: "missing-ca.pem" })).toThrow("readable PEM")
+    expect(() => readEnvironment({ ...local(), APP_DB_TLS_CA: caPem })).toThrow("APP_DB_TLS_ENABLED=true")
+  })
+  it.each(["true", " true "])("accepts explicit TLS flag %s", (value) => {
+    expect(readEnvironment({ ...local(), APP_DB_TLS_ENABLED: value }).databaseDriverOptions.connection.ssl)
+      .toEqual({ rejectUnauthorized: true })
+  })
+  it.each(["1", "TRUE", "yes"])("rejects ambiguous TLS flag %s", (value) => {
+    expect(() => readEnvironment({ ...production(), APP_DB_TLS_ENABLED: value })).toThrow("true or false")
+  })
+  it.each(["sslmode=require&sslmode=disable", "sslmode=require&sslrootcert=untrusted.pem", "ssl=false", "sslcert=client.pem", "sslkey=client.key"])("rejects conflicting URL configuration %s", (query) => {
+    expect(() => readEnvironment({ ...production(), DATABASE_URL: `${production().DATABASE_URL}?${query}` })).toThrow("APP_DB_TLS")
+  })
+  it.each(["require", "verify-ca", "verify-full"])("preserves the CA through Medusa, Knex and pg with sslmode=%s without connecting", async (mode) => {
+    const config = readEnvironment({ ...production(), APP_DB_TLS_CA: caPem,
+      DATABASE_URL: `${production().DATABASE_URL}?sslmode=${mode}&application_name=medusa-tls-test` })
+    const knex = ModulesSdkUtils.createPgConnection({
+      clientUrl: config.databaseUrl,
+      driverOptions: config.databaseDriverOptions,
+      pool: { min: 0, max: 1 },
+    })
+    try {
+      const client = new knex.client.driver.Client(knex.client.connectionSettings)
+      expect(client.connectionParameters.ssl).toEqual({ rejectUnauthorized: true, ca: caPem })
+      expect(client.connectionParameters.ssl.checkServerIdentity).toBeUndefined()
+      expect(client.connectionParameters.application_name).toBe("medusa-tls-test")
+      expect(client.connectionParameters.host).toBe("database.example.com")
+    } finally {
+      await knex.destroy()
+    }
+  })
+  it("keeps local PostgreSQL without TLS when no CA is configured", () => {
+    expect(readEnvironment({ ...local(), APP_DB_TLS_ENABLED: "false", APP_DB_TLS_CA: " " }).databaseDriverOptions.connection.ssl).toBe(false)
   })
   it("requires an HTTPS public origin for production assets", () => {
     expect(() => readEnvironment({ ...production(), APP_PUBLIC_URL: "http://admin.example.com" })).toThrow("APP_PUBLIC_URL")

@@ -139,3 +139,45 @@ El primer intento de escritura fue bloqueado por permisos de `.git/config`. La e
 El usuario confirmó que desea subir el proyecto al repositorio proporcionado. La revisión previa y posterior al staging pasó sobre 69 archivos candidatos, excluyendo `.env` reales, dependencias, cachés, datos locales y llaves. El remoto no tenía ramas al comenzar esta publicación. Se utiliza la identidad Git ya configurada, sin modificarla ni cambiar configuración global.
 
 La comprobación de whitespace detectó espacios del README heredado de workflows y de los snapshots oficiales. Se corrigió el README; los OpenAPI se conservan intactos para mantener sus SHA-256 y tienen una excepción de estilo limitada en `.gitattributes`. Ningún paso de publicación ejecuta migraciones ni modifica Contabo/Railway.
+
+## Corrección de confianza TLS PostgreSQL — 2026-12-29
+
+Entorno: Windows/PowerShell, dependencias existentes Medusa 2.25.6, sin Docker ni conexiones a servicios remotos. Se revisaron `medusa-config.ts`, `readEnvironment`, el loader PostgreSQL de Medusa y las implementaciones instaladas de Knex/pg. El anidamiento `databaseDriverOptions.connection.ssl` ya era compatible y el soporte inline básico ya existía. Se reforzaron normalización/validación PEM, errores sin contenido sensible y rechazo de `sslmode` duplicado; se documentó la provisión de la CA auténtica. PostgreSQL local sin TLS sigue admitido en desarrollo sin CA. No se modificaron módulos comerciales, integraciones MCP, Redis, puerto, worker mode ni healthcheck.
+
+| Comando desde la raíz | Resultado ejecutado |
+| --- | --- |
+| `npm.cmd run typecheck` | PASS, también después del ajuste final |
+| `npm.cmd run lint` | PASS final sin advertencias; el primer pase señaló un `Error` genérico dentro de validación PEM, corregido a `MedusaError` |
+| `npm.cmd run test:unit` | PASS, 53/53: CA inline/archivo/bundle, saltos reales/escapados, errores PEM/ruta, flags, conflictos SSL y PostgreSQL local |
+| `npm.cmd run test:deployment` | PASS, 11/11; incluye healthcheck y operaciones con clientes simulados |
+| `npm.cmd run build` | PASS backend/Admin; primer pase previo al ajuste de lint |
+| `npm.cmd run build:production` | PASS final backend/Admin, entorno production con placeholders sintéticos y sin servicios |
+| `npm.cmd run verify:release` | PASS, 69 candidatos, sin `.env` reales, llaves privadas ni secretos locales conocidos |
+| `git diff --check` | PASS |
+
+Tres casos unitarios construyen la conexión mediante `ModulesSdkUtils.createPgConnection` de Medusa, inspeccionan Knex e instancian su driver `pg.Client`, sin llamar a `connect`: prueban que `ca` y `rejectUnauthorized: true` sobreviven a `sslmode=require/verify-ca/verify-full`, conservando la verificación predeterminada de hostname y parámetros ajenos a SSL. Usan certificados públicos incluidos en Node como datos sintéticos; no certifican la identidad de Railway.
+
+Limitaciones: no se obtuvo el certificado real, no se hizo preflight remoto, handshake TLS, despliegue, migración ni prueba HTTP de Medusa con BD. La solución en producción depende de que el operador configure la CA auténtica de su instancia y un certificado servidor válido para el hostname público TCP, y despliegue la imagen actualizada. Procedimiento y fuentes oficiales con fecha en `DEPLOYMENT.md`. Las pruebas de integración con BD siguen pendientes de recursos aislados; Railway producción no se utilizó como entorno de pruebas.
+
+### Revisión completa de la ruta de despliegue y diagnóstico runtime — 2026-12-29
+
+Se revisaron archivos versionables de configuración, Dockerfile/contexto, wrappers de build, arranque/preflight/migración, plantillas y referencias a PostgreSQL/TLS en el repositorio, además de las implementaciones instaladas Medusa/Knex/pg. No se leyeron ni imprimieron credenciales de producción. Se conservó el trabajo TLS previo. Se agregó `infra/docker/db-config-check.cjs` a la imagen para inspeccionar la configuración compilada mediante el constructor real Medusa/Knex/pg con pool mínimo cero y sin `connect`; informa solo host, puerto, modo worker, política TLS, número de CA y huellas/vigencia, sin PEM, usuario, contraseña ni URL.
+
+El Dockerfile conserva puerto, ENTRYPOINT, worker mode y HEALTHCHECK. No incorpora material de confianza de Railway en capas ni requiere modificar el almacén global: la CA privada se suministra por runtime/mount. No se cambiaron proveedores Redis/PostgreSQL, dependencias, lockfile, módulos comerciales ni integraciones MCP. Se ampliaron `DEPLOYMENT.md` y el runbook con extracción administrativa SQL/SSH de CA, huella/SAN, diagnóstico de imagen obsoleta y carga en Coolify sin interpretar PEM como nombres de variables.
+
+Comandos ejecutados nuevamente desde la raíz, Windows/PowerShell, dependencias existentes y wrappers de caché/telemetría del workspace:
+
+| Comando / comprobación | Resultado |
+| --- | --- |
+| `npm.cmd run typecheck` | PASS |
+| `npm.cmd run lint` | PASS sin advertencias |
+| `npm.cmd run test:unit` | PASS 53/53 |
+| `npm.cmd run test:deployment` | PASS 15/15; cuatro casos nuevos del diagnóstico con Medusa/Knex/pg reales sin conexión; operaciones remotas siguen simuladas |
+| `npm.cmd run build` | PASS backend/Admin |
+| `npm.cmd run build:production` | PASS backend/Admin con placeholders sintéticos, sin servicios |
+| Diagnóstico ejecutado contra `.medusa/server/medusa-config.js` compilado | PASS: `connectionAttempted=false`, `rejectUnauthorized=true`, `customCaCount=1`, `workerMode=shared`; subprocess con entorno sintético y certificado público incluido en Node, sin handshake |
+| `node --check infra/docker/db-config-check.cjs` | PASS |
+| `npm.cmd run verify:release` | PASS 71 candidatos Git, sin `.env` reales, llaves privadas ni secretos locales conocidos |
+| `git diff --check` | PASS |
+
+No se construyó Docker Linux, no se hizo commit/push y no se modificó Coolify/Railway. No se ejecutaron pruebas HTTP/integración con BD ni migraciones, porque no hay servicios aislados autorizados disponibles. La CA real y SAN del PostgreSQL público siguen sin verificarse: los certificados sintéticos prueban propagación de opciones, no conectividad ni identidad remota. No declarar producción resuelta hasta obtener CA auténtica, construir/desplegar la imagen actual, comparar la huella cargada, pasar preflight remoto autorizado y comprobar `/health` 200 con Medusa activo. `shared`/Redis privado siguen bajo el perfil demo existente; las condiciones de checkout comercial no cambian.

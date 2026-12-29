@@ -1,0 +1,48 @@
+{
+  "name": "medusa-santiago-commerce",
+  "private": true,
+  "packageManager": "npm@11.13.0",
+  "engines": {
+    "node": ">=24.16.0 <25"
+  },
+  "scripts": {
+    "dev": "node scripts/medusa.cjs develop --host 127.0.0.1",
+    "build": "node scripts/medusa.cjs build",
+    "start": "node scripts/medusa.cjs start",
+    "lint": "node scripts/medusa.cjs lint",
+    "typecheck": "npm run typecheck --workspace=@dtc/backend",
+    "test": "node scripts/test.cjs unit",
+    "test:unit": "node scripts/test.cjs unit",
+    "test:integration:http": "node scripts/test.cjs integration:http",
+    "db:migrate": "node scripts/medusa.cjs db:migrate",
+    "local:init": "node scripts/init-local.cjs",
+    "local:up": "docker compose --env-file .local/compose.env up -d postgres redis",
+    "local:down": "docker compose --env-file .local/compose.env down",
+    "build:production": "node scripts/build-production.cjs",
+    "test:deployment": "node --test tests/deployment/*.test.cjs",
+    "verify:release": "node scripts/verify-release.cjs"
+  },
+  "devDependencies": {
+    "@medusajs/eslint-plugin": "2.25.6",
+    "ajv": "^8.13.0",
+    "ajv-formats": "2.1.1",
+    "eslint": "^9.39.4",
+    "jiti": "^2.7.0",
+    "prettier": "^3.2.5",
+    "react": "^19.3.1",
+    "react-dom": "^19.3.1",
+    "turbo": "^2.0.14"
+  },
+  "workspaces": [
+    "apps/**",
+    "!apps/backend/.medusa/**"
+  ],
+  "overrides": {
+    "eslint": {
+      "ajv": "^6.12.4"
+    },
+    "@eslint/eslintrc": {
+      "ajv": "^6.12.4"
+    }
+  }
+}

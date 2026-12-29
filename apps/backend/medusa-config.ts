@@ -1,0 +1,66 @@
+import { loadEnv, defineConfig } from "@medusajs/framework/utils"
+import { readEnvironment } from "./src/lib/environment"
+import { join } from "node:path"
+
+loadEnv(process.env.NODE_ENV || "development", process.cwd())
+
+const env = readEnvironment(process.env)
+
+module.exports = defineConfig({
+  projectConfig: {
+    databaseUrl: env.databaseUrl,
+    databaseDriverOptions: env.databaseDriverOptions,
+    redisUrl: env.redisUrl,
+    workerMode: env.workerMode,
+    http: env.http,
+  },
+  admin: { disable: env.disableAdmin, path: "/app" },
+  modules: [
+    {
+      resolve: "@medusajs/medusa/file",
+      options: {
+        providers: [{
+          resolve: "@medusajs/medusa/file-local",
+          id: "local",
+          options: {
+            upload_dir: join(process.cwd(), "static"),
+            backend_url: `${env.publicUrl}/static`,
+          },
+        }],
+      },
+    },
+    {
+      resolve: "@medusajs/medusa/caching",
+      options: {
+        providers: [{
+          resolve: "@medusajs/caching-redis",
+          id: "caching-redis",
+          is_default: true,
+          options: { redisUrl: env.cacheRedisUrl },
+        }],
+      },
+    },
+    {
+      resolve: "@medusajs/medusa/event-bus-redis",
+      options: {
+        redisUrl: env.eventsRedisUrl,
+        jobOptions: { attempts: 3, backoff: { type: "exponential", delay: 1000 } },
+      },
+    },
+    {
+      resolve: "@medusajs/medusa/workflow-engine-redis",
+      options: { redis: { redisUrl: env.workflowRedisUrl } },
+    },
+    {
+      resolve: "@medusajs/medusa/locking",
+      options: {
+        providers: [{
+          resolve: "@medusajs/medusa/locking-redis",
+          id: "locking-redis",
+          is_default: true,
+          options: { redisUrl: env.lockingRedisUrl },
+        }],
+      },
+    },
+  ],
+})

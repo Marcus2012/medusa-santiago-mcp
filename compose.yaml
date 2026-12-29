@@ -1,0 +1,84 @@
+# Entorno local histórico, conservado. NO usar este Compose en Coolify:
+# incluye PostgreSQL local y mounts de Windows. El despliegue usa /Dockerfile.
+name: medusa-santiago-local
+
+services:
+  postgres:
+    image: postgres:16.16-bookworm@sha256:13549a9e842d6c688c77087e518976f54fa998fb961eeb642e9f86ff0af27caa
+    environment:
+      POSTGRES_DB: ${POSTGRES_DB:?Run npm run local:init first}
+      POSTGRES_USER: ${POSTGRES_USER:?Run npm run local:init first}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?Run npm run local:init first}
+    ports:
+      - "127.0.0.1:5432:5432"
+    volumes:
+      - postgres_data:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U \"$$POSTGRES_USER\" -d \"$$POSTGRES_DB\""]
+      interval: 5s
+      timeout: 3s
+      retries: 20
+
+  redis:
+    image: redis:7.2.17-bookworm@sha256:6a8e28edea75d4d5e9c98447447cc6c69f5ddb451f79177b10d76e877a6bdee5
+    # The local config is private on the host. Copy it with Redis ownership
+    # before dropping privileges, without putting its password in argv.
+    command:
+      - sh
+      - -ec
+      - cp /run/secrets/redis_config /tmp/redis.conf; chown redis:redis /tmp/redis.conf; chmod 600 /tmp/redis.conf; exec gosu redis redis-server /tmp/redis.conf
+    ports:
+      - "127.0.0.1:6379:6379"
+    secrets:
+      - redis_config
+      - redis_password
+    volumes:
+      - redis_data:/data
+    healthcheck:
+      test: ["CMD-SHELL", "REDISCLI_AUTH=\"$$(cat /run/secrets/redis_password)\" redis-cli ping | grep -q PONG"]
+      interval: 5s
+      timeout: 3s
+      retries: 20
+
+  backend:
+    profiles: ["app"]
+    build:
+      context: .
+      dockerfile: infra/docker/Dockerfile.dev
+      target: development
+    env_file:
+      - apps/backend/.env
+    environment:
+      DATABASE_URL: postgres://${POSTGRES_USER}:${POSTGRES_PASSWORD}@postgres:5432/${POSTGRES_DB}
+      REDIS_URL: redis://:${REDIS_PASSWORD:?Run npm run local:init first}@redis:6379
+      CACHE_REDIS_URL: redis://:${REDIS_PASSWORD}@redis:6379
+      EVENTS_REDIS_URL: redis://:${REDIS_PASSWORD}@redis:6379
+      WE_REDIS_URL: redis://:${REDIS_PASSWORD}@redis:6379
+      LOCKING_REDIS_URL: redis://:${REDIS_PASSWORD}@redis:6379
+      MEDUSA_WORKER_MODE: shared
+      NODE_ENV: development
+      PORT: "9000"
+    ports:
+      - "127.0.0.1:9000:9000"
+    volumes:
+      - .:/app
+      - backend_node_modules:/app/node_modules
+      - backend_workspace_modules:/app/apps/backend/node_modules
+    depends_on:
+      postgres:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+    init: true
+
+volumes:
+  postgres_data:
+  redis_data:
+  backend_node_modules:
+  backend_workspace_modules:
+
+secrets:
+  redis_config:
+    file: .local/redis.conf
+  redis_password:
+    file: .local/redis-password

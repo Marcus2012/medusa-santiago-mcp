@@ -1,0 +1,4 @@
+* text=auto eol=lf
+*.ps1 text eol=crlf
+# Preserve official OpenAPI snapshots and their recorded hashes byte-for-byte.
+contracts/medusa-v2.25.6/*.openapi.yaml -whitespace

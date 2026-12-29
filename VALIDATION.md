@@ -1,0 +1,141 @@
+# Registro de validación
+
+## Fase 0 — 2026-12-28
+
+Alcance: inspección local y documentos. No se ejecutaron generadores, instalaciones, descargas Docker, migraciones, conexiones a bases de datos ni aprovisionamiento cloud. No se modificó `medusa.js`.
+
+| Comprobación ejecutada | Resultado |
+| --- | --- |
+| `Get-Location`, `rg --files --hidden` excluyendo `.git`, build y dependencias; listado de raíz | Carpeta esperada; único archivo inicial `medusa.js`, 0 bytes |
+| `Get-Content medusa.js` | Vacío |
+| `git status --short` | Falló: no es un repositorio Git; no se ejecutó `git init` |
+| Búsqueda de `AGENTS.md` en raíz y directorios Cognitive Commerce/Cognitive Core | No se encontraron instrucciones previas en esas ubicaciones |
+| `node --version` | `v24.16.0` |
+| `npm --version` | Bloqueado: PowerShell no permite ejecutar `npm.ps1` |
+| `npm.cmd --version` | `11.13.0`, alternativa funcional sin modificar política de ejecución |
+| `git --version` | `2.54.0.windows.1` |
+| `Get-Command docker,psql,pg_dump,pg_restore` | Ninguno localizado en PATH; no se instaló software |
+| Consulta web de fuentes oficiales | Compatibilidad y limitaciones citadas en los documentos; no certifica funcionamiento de paquetes aún no instalados |
+
+Comprobaciones documentales posteriores a la escritura, ejecutadas con Node y `node:assert/strict` mediante stdin (sin instalar herramientas): **PASS**, código de salida 0.
+
+- 8 archivos documentales/plantilla presentes, no vacíos y sin caracteres de sustitución de codificación.
+- Encabezados Markdown y bloques de código balanceados; comprobación de destinos locales de enlaces Markdown (los enlaces actuales son externos, no se hizo una prueba HTTP de cada enlace).
+- 21 variables activas en `.env.example`, con sintaxis válida y nombres únicos; campos de secretos y URL de conexiones vacíos.
+- Sin marcadores de claves privadas en los archivos revisados. Es una comprobación limitada de plantilla, no un escáner completo de secretos.
+- `medusa.js` sigue en 0 bytes; no existen `package.json` ni `node_modules` en la raíz.
+
+Revisión de coherencia: las extensiones y variables propias se identifican como propuestas, las pruebas funcionales como pendientes y la ejecución cloud requiere aprobación separada. Estos controles documentales no sustituyen pruebas de una aplicación instalada.
+
+## Pruebas pendientes al cerrar fase 0
+
+No hay código ejecutable, dependencias, Dockerfile ni Compose instalados. Unitarias, integración, contratos, pedidos, inventario, pagos, carga, memoria, compatibilidad completa Upstash y backup/restore **no ejecutados**. Plan y criterios en `ROADMAP.md` y `DEPLOYMENT.md`; requieren las fases correspondientes y aprobación local/cloud según su alcance.
+
+No se ha validado un presupuesto de USD 5/mes ni el consumo de RAM de 1 GiB. No se ha certificado una combinación exacta Medusa/PostgreSQL/Redis/TypeScript por ejecución.
+
+## Fase 1 — instalación local aprobada, 2026-12-28
+
+El usuario aprobó el plan local. Posteriormente aclaró que PostgreSQL en Railway es **producción** y prohibió ejecutar migraciones allí. No se pidió ni usó su conexión; no se realizaron accesos ni cambios cloud.
+
+### Trabajo ejecutado
+
+- Registro npm: `create-medusa-app` y `@medusajs/medusa` publicados en 2.25.6; engine Medusa ≥22.22.0. El starter actual exige ≥22.23.4. Se utiliza Node 24.16.0 en host, npm 11.13.0 y TypeScript 6.0.3.
+- Generador oficial: `create-medusa-app@2.25.6 santiago --directory-path .scaffold --version 2.25.6 --skip-db --no-browser --use-npm`; storefront rechazado. Código integrado en `apps/backend`, conservando documentos y archivo inicial.
+- Primer intento no interactivo terminó por stdin cerrado. Segundo intento encontró fallo Schannel de Git; se repitió usando `http.sslBackend=openssl` solo en el entorno de ese comando, sin modificar configuración global ni desactivar TLS. Generación final: salida 0.
+- Dependencias instaladas en workspace npm y `package-lock.json` único. Corregidos peers heredados del starter según manifests instalados; detalle en `docs/DEPENDENCY_AUDIT.md`.
+- Git local inicializado, sin remoto, commit ni publicación. Caches/temporales dentro del workspace, telemetría de herramientas desactivada. Secretos aleatorios generados para recursos locales y excluidos por Git/Docker.
+- Configuración explícita de sesiones, caché, eventos, workflow engine y locking Redis. Esto verifica resolución/configuración por compilación, no conectividad ni persistencia en ejecución.
+- Compose y Dockerfile multistage **de desarrollo** escritos. Digests de Node 24.24.0, PostgreSQL 16.16 y Redis 7.2.17 comprobados mediante HEAD en Docker Hub; no se descargaron capas.
+- OpenAPI Store/Admin descargados de sus enlaces oficiales: ambos `info.version=2.25.6`; 69/293 paths respectivamente. Snapshot y SHA-256 en `contracts/medusa-v2.25.6/manifest.json`.
+
+### Comprobaciones finales ejecutadas
+
+| Comando/control | Resultado real |
+| --- | --- |
+| `npm.cmd run typecheck` | PASS, salida 0 |
+| `npm.cmd run lint` | PASS, sin errores ni warnings |
+| `npm.cmd run test:unit` | PASS: 1 suite, 18 pruebas; sin conexión a BD/Redis |
+| `npm.cmd run build` | PASS: backend y panel Admin compilados; no arranca ni migra la app |
+| `npm ls --all --json` | PASS, salida 0, ningún problema en el árbol final |
+| `npm ci --dry-run --ignore-scripts --no-audit` | PASS; manifests/lockfile aceptados. Es un ensayo, no otra instalación limpia completa |
+| YAML Compose contra esquema oficial con AJV 2020 | PASS estático; no equivale a `docker compose config` ni a ejecutar contenedores |
+| Hashes/versiones OpenAPI vs versión Medusa instalada | PASS; no verifica respuestas HTTP reales |
+| Repetir inicialización local con archivos existentes | Rechazo esperado, salida 1; `.env` preservado byte por byte |
+| Migración con URL ficticia de host productivo | Rechazo esperado por guard local antes de iniciar CLI; sin conexión de red |
+| `git check-ignore` sobre `.env`, `.env.test`, `.local`, dependencias/cache/scaffold | PASS, los ocho destinos comprobados están ignorados |
+| Revisión final de 57 archivos candidatos a versionar | PASS: valores secretos locales ausentes, enlaces Markdown locales existentes, UTF-8 válido y secretos vacíos en `.env.example`; comprobación limitada, no escáner universal de secretos |
+| Sockets locales 127.0.0.1:5432 y :6379 | Ambos no disponibles |
+| `medusa develop --help` | Confirmó `--host`, `--port` y uso de `PORT` en la versión instalada |
+| `npm audit --json` | 6 hallazgos abiertos: 5 moderados, 1 alto; salida de auditoría 1. `audit fix` sin force no los corrigió |
+| `medusa.js` | Sigue vacío, 0 bytes |
+
+Los primeros intentos de pruebas/lint detectaron fallo de SWC nativo: no podía materializar su binding en caches con las ACL exigidas. Se probó cache en el workspace y WASM publicado de la misma versión; no resolvieron la carga nativa de esta combinación. Se retiró el WASM de prueba y se configuraron ts-node/Jest con TypeScript, sin parchear dependencias ni cambiar ACL externas. Después pasaron las comprobaciones finales. También se corrigieron el tipo union de worker y la inclusión explícita de tipos Jest detectados por el primer typecheck.
+
+### Pendientes y límites actuales
+
+- Docker no localizado; no contenedores construidos/ejecutados ni validación Linux de la imagen.
+- Sin PostgreSQL/Redis locales: no migraciones, administrador de desarrollo, arranque HTTP ni pruebas de integración. Hay tres pruebas HTTP escritas (salud, Admin sin credenciales, Store sin publishable key), aún no ejecutadas.
+- No pruebas de reinicio/persistencia, workflows/subscribers/jobs, pedidos, inventario, pagos, Upstash, carga, memoria ni backup/restore.
+- No se instaló storefront, FastAPI ni integraciones GCS/Mercado Pago/Cloudflare/ERP. El peer PostHog instalado para sanear dependencias no configura ni activa una integración.
+- Auditoría de dependencias abierta; no hay entrega productiva aprobada. Presupuesto USD 5 y memoria 1 GiB siguen sin validar.
+
+Estado de la fase 1: base instalada y compilada; aceptación operacional pendiente de un entorno de datos **local y aislado**. La base Railway productiva permanece excluida.
+
+## Preparación Contabo/Coolify — 2026-12-29
+
+Nueva instrucción del usuario sustituye la dependencia de Docker/BD locales: preparar despliegue en Coolify existente, sin tocar servicios Contabo ni ejecutar migraciones Railway. Dominio confirmado por el usuario: `https://commerce.articulosreligiososgarpe.com`. No se conectó a esos servicios ni se publicaron cambios GitHub.
+
+### Auditoría y cambios
+
+Medusa instalado, manifests y lockfile: **2.25.6**, conservado. No había Dockerfile de producción; solo `infra/docker/Dockerfile.dev`. Se preparó Dockerfile raíz multistage (`build`, `runtime-dependencies`, `runtime`) con workspace/lockfile originales, Admin oficial, usuario no privilegiado, puerto 9000 y entrypoint sin migraciones automáticas. No se instalaron dependencias ni software nuevos.
+
+`shared` se permite en `NODE_ENV=production` solo con `APP_DEMO_MODE=true`. Los módulos heredan `REDIS_URL` si no hay override; Redis TCP privado necesita excepción explícita demo, password y host privado. PostgreSQL mantiene verificación TLS, normaliza `sslmode` admitidos y permite CA inline/archivo. Provider local oficial con origen HTTPS y volumen estático para imágenes públicas de demo.
+
+Mantenimiento inicial no carga Medusa ni conecta bases. `/health` permanece 503, mientras un probe separado comprueba disponibilidad para el operador. Los wrappers de preflight/migración/invitación exigen confirmación explícita y destino esperado. Migración además requiere referencia de backup y advisory lock; no garantiza que el operador haya verificado realmente ese backup. Listado completo de cambios en `docs/COOLIFY_AUDIT.md`.
+
+### Verificaciones ejecutadas sin Docker/BD
+
+| Comando/control | Resultado |
+| --- | --- |
+| `npm.cmd run typecheck` | PASS, salida 0 |
+| `npm.cmd run lint` | PASS, 0 issues |
+| `npm.cmd run test:unit` | PASS, **31 pruebas** de configuración, TLS, CORS, Redis y demo |
+| `npm.cmd run test:deployment` | PASS, **11 pruebas** de aprobación, destino, backup, serialización/cleanup, puertos y health/mantenimiento |
+| `npm.cmd run build:production` | PASS, backend y Admin; `NODE_ENV=production`, Admin habilitado y placeholders sin secretos reales |
+| Carga del `medusa-config.js` compilado con fixtures | PASS: shared demo, TLS verificado, URL SSL normalizada, Admin `/app`; sin abrir clientes |
+| `public/admin/index.html` del artefacto | Existe; Admin oficial incluido |
+| Exports runtime `@medusajs/framework/pg` y cliente Redis ya dependiente del framework | Resuelven correctamente; no se crearon conexiones |
+| Sintaxis `node --check` de scripts operacionales | PASS |
+| Revisión estática Dockerfile | Etapa runtime, USER node, EXPOSE 9000, sin setup/seed/migración en RUN; no equivale a construir/ejecutar Docker |
+| `npm ls --all --json` | PASS, sin problemas de dependencias |
+| `npm ci --dry-run --omit=dev --ignore-scripts --no-audit` | PASS; ensayo no mutante de layout de producción, no instalación Linux |
+| `npm.cmd run verify:release` | PASS sobre 69 candidatos Git: sin `.env` reales, llaves privadas ni secretos locales conocidos |
+| Enlaces locales en documentos vigentes | PASS |
+| `npm audit --json` | **6 hallazgos abiertos**, 5 moderados/1 alto, 0 críticos; exit 1 de auditoría, no corregidos ni forzados |
+
+Las pruebas de preflight/migración inyectan **clientes falsos**. Sus logs de éxito no demuestran conexión a Railway o Redis reales. Las pruebas HTTP de health/mantenimiento usan un servidor efímero loopback de Node, no un contenedor Medusa. Las tres pruebas HTTP completas originales siguen sin ejecutar, para no crear ni tocar bases.
+
+La verificación detectó/corrigió un delimitador de configuración y el intento de resolver `@medusajs/framework/package.json`, subpath no exportado: ahora se resuelve desde el entrypoint público del framework. También detectó rutas erróneas `/app`, `/store`, `/admin`, `/health` en valores de origen de la plantilla Coolify; se corrigieron a origen HTTPS sin ruta. Las comprobaciones finales usan esos valores corregidos.
+
+### Pendiente del operador autorizado
+
+1. Revisar/publicar GitHub: este repositorio local no tenía commits/remoto al auditar; no se hizo push.
+2. Crear únicamente los nuevos recursos Medusa/Redis en Coolify y construir la imagen allí; no se verificó Docker Linux localmente.
+3. Confirmar red, password Redis, persistencia, DNS/HTTPS, permisos del volumen y recursos del VPS.
+4. Confirmar versión/esquema Railway y confianza CA/SAN para su URL pública TCP. No desactivar validación TLS si falla.
+5. Tras autorización concreta: preflight remoto, backup verificado, migración manual controlada e invitación Admin; no ejecutados en esta tarea.
+6. Salir de mantenimiento y comprobar `/health`, login/Admin/API, reinicio y persistencia. Resolver auditoría y pruebas de operación antes de cobros reales.
+
+Instrucciones exactas en `docs/COOLIFY_RUNBOOK.md`; no utilizar el Compose histórico de desarrollo para el despliegue.
+
+## Remoto GitHub proporcionado — 2026-12-29
+
+El usuario proporcionó `https://github.com/Marcus2012/medusa-santiago-mcp`. Se registró como `origin` con sufijo `.git`. `git remote get-url origin` confirma la URL; `git ls-remote origin` terminó con salida 0 y sin referencias visibles. No se crearon commits ni se hizo push.
+
+El primer intento de escritura fue bloqueado por permisos de `.git/config`. La excepción de ejecución permitió escribir, pero el usuario del host difería del propietario sandbox; se utilizó `-c safe.directory` con la ruta exacta solo para ese comando. No se cambió configuración global, propietario ni ACL. `verify:release` volvió a pasar sobre 69 candidatos, sin `.env` reales ni secretos locales conocidos.
+
+## Publicación solicitada por el usuario — 2026-12-29
+
+El usuario confirmó que desea subir el proyecto al repositorio proporcionado. La revisión previa y posterior al staging pasó sobre 69 archivos candidatos, excluyendo `.env` reales, dependencias, cachés, datos locales y llaves. El remoto no tenía ramas al comenzar esta publicación. Se utiliza la identidad Git ya configurada, sin modificarla ni cambiar configuración global.
+
+La comprobación de whitespace detectó espacios del README heredado de workflows y de los snapshots oficiales. Se corrigió el README; los OpenAPI se conservan intactos para mantener sus SHA-256 y tienen una excepción de estilo limitada en `.gitattributes`. Ningún paso de publicación ejecuta migraciones ni modifica Contabo/Railway.

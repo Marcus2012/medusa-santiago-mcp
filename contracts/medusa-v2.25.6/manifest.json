@@ -1,0 +1,22 @@
+{
+  "release": "2.25.6",
+  "retrievedAt": "2026-12-28",
+  "documents": [
+    {
+      "file": "store.openapi.yaml",
+      "origin": "https://docs.medusajs.com/api/download/store",
+      "version": "2.25.6",
+      "sha256": "5703a4cf06e11002b810c49461aa28e10a09df9957e3bd33b429f62f2fa31b5e",
+      "bytes": 1760378,
+      "paths": 69
+    },
+    {
+      "file": "admin.openapi.yaml",
+      "origin": "https://docs.medusajs.com/api/download/admin",
+      "version": "2.25.6",
+      "sha256": "dbb783c2bc38b5fd6062a6f5a69e37951f6df1a805eb645d6fa2650b6896c220",
+      "bytes": 4068755,
+      "paths": 293
+    }
+  ]
+}

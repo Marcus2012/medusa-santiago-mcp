@@ -181,3 +181,68 @@ Comandos ejecutados nuevamente desde la raíz, Windows/PowerShell, dependencias 
 | `git diff --check` | PASS |
 
 No se construyó Docker Linux, no se hizo commit/push y no se modificó Coolify/Railway. No se ejecutaron pruebas HTTP/integración con BD ni migraciones, porque no hay servicios aislados autorizados disponibles. La CA real y SAN del PostgreSQL público siguen sin verificarse: los certificados sintéticos prueban propagación de opciones, no conectividad ni identidad remota. No declarar producción resuelta hasta obtener CA auténtica, construir/desplegar la imagen actual, comparar la huella cargada, pasar preflight remoto autorizado y comprobar `/health` 200 con Medusa activo. `shared`/Redis privado siguen bajo el perfil demo existente; las condiciones de checkout comercial no cambian.
+
+## CA Base64 y diagnóstico de lectura PEM — 2026-12-29
+
+Se agregó la variable propia `APP_DB_TLS_CA_BASE64` como alternativa exclusiva a PEM inline o archivo montado. Se comprueban alfabeto/padding canónico de Base64 antes de decodificar, se normalizan CRLF/CR y saltos escapados, y cada bloque se valida mediante `crypto.X509Certificate`. Se mantienen `rejectUnauthorized=true`, verificación predeterminada de hostname y protección contra parámetros SSL de URL. El error de lectura indica fuente y motivo sin incluir contenido, ruta ni credenciales. La configuración de producción registra fuente, cantidad, huella SHA-256 y vigencia de los certificados, sin PEM/Base64 ni secretos.
+
+El Dockerfile conserva puerto 9000, USER node, ENTRYPOINT y HEALTHCHECK. El wrapper de build vacía también la fuente Base64 y la CA solo se recibe en runtime. `compose.yaml` no se modificó (`git diff --exit-code -- compose.yaml`: PASS); no se cambiaron proveedores, lógica comercial, MCP, dependencias ni lockfile. Plantillas y documentación actualizadas con obtención confiable de CA, codificación y configuración exacta Coolify.
+
+Comandos ejecutados desde la raíz en Windows/PowerShell, dependencias existentes y wrappers del workspace:
+
+| Comando / verificación | Resultado |
+| --- | --- |
+| `npm.cmd run typecheck` | PASS |
+| `npm.cmd run lint` | PASS sin advertencias |
+| `npm.cmd run test:unit` | PASS 67/67, incluidos Base64/PEM malformados, fuentes incompatibles, bundles y paso de la CA decodificada por Medusa/Knex/pg sin conexión |
+| `npm.cmd run test:deployment` | PASS 15/15; healthcheck con mantenimiento false comprueba explícitamente la ruta `/health`, acepta 200 y rechaza 503 |
+| `npm.cmd run build` | PASS backend/Admin |
+| `npm.cmd run build:production` | PASS backend/Admin; logs de build con confianza pública y cero CA personalizadas, sin certificados runtime |
+| Diagnóstico real de `.medusa/server/medusa-config.js` compilado con entorno sintético Base64 | PASS: log `source=base64`, una CA, `rejectUnauthorized=true`, `connectionAttempted=false`, `workerMode=shared`; sin PostgreSQL/Redis |
+| `npm.cmd run verify:release` | PASS 71 candidatos, sin `.env` reales, llaves privadas ni secretos locales conocidos |
+| `git diff --check` | PASS |
+
+Mantenimiento true sigue deteniendo Medusa y `/health` responde 503 deliberadamente; su probe de operador es `/maintenance/ready`. Para el servicio operativo se documenta `APP_MAINTENANCE_MODE=false`, conservando el healthcheck real. No se hace que una API detenida responda como disponible.
+
+No se accedió a Coolify ni Railway, no se obtuvo la CA real, no se hizo handshake remoto, no se construyó/arrancó Docker Linux y no se ejecutaron migraciones ni pruebas con BD. La estructura local de X509 y la huella no prueban por sí solas correspondencia con el servidor remoto; sigue pendiente del operador obtener la CA por canal administrativo, comparar huella y pasar el preflight autorizado contra host/base exactos, y comprobar `/health` 200. Procedimiento en `DEPLOYMENT.md`; fuentes Railway/pg consultadas el 2026-12-29. No hubo commit ni push en esta tarea.
+
+## Diagnóstico del commit 0982743 y conexión Railway de solo lectura — 2026-12-29
+
+Esta fase incorpora la autorización expresa de la nueva tarea para diagnosticar conexión/certificado y `/health`. Los registros previos de «sin conexión remota» describen sus fases, no el resultado de esta comprobación posterior. No autoriza migraciones, cambios de servicios ni pruebas comerciales en producción.
+
+### Causa reproducida y alcance
+
+Se leyó con `git show` el `environment.ts` de `0982743`, se transpilo en memoria y se evaluó con una CA sintética proporcionada únicamente en `APP_DB_TLS_CA_BASE64`. Resultado: `supportsBase64=false`, `rejectUnauthorized=true`, `caReachedPgConfig=false`. El commit no implementa esa variable. El árbol de trabajo sí la implementa y todavía no tiene nuevo commit. Por tanto la imagen de ese SHA ignora la CA cuando Coolify usa solamente Base64. No se inspeccionaron las variables del contenedor remoto; esa conclusión sobre su configuración depende de que sea la fuente única indicada por el operador.
+
+La revisión del código instalado cubrió `pgConnectionLoader`, `prepareSharedResourcesAndDeps` para módulos/migraciones, `mikroOrmConnectionLoader`, `mikroOrmCreateConnection`, pool del dispatcher y wrappers propios de preflight/migración. No hay bases particulares declaradas en los módulos del proyecto; no se parcheó `node_modules`. Nuevas pruebas instancian las configuraciones reales de MikroORM (compartida y no compartida) y dispatcher sin abrir conexiones, comprobando la CA final del cliente pg.
+
+### Conexión externa y HTTP ejecutados
+
+Se ejecutó una única sesión diagnóstica contra Railway usando URL y CA del archivo privado ignorado, el helper **compilado** actualizado y `pg.Client` del framework. Los valores no relacionados con la base (JWT/cookie y Redis ausente) se completaron con placeholders en memoria para validar el entorno del helper; no se usaron para autenticar, conectar Redis ni cambiar el servicio. No se imprimieron credenciales. Se ejecutó únicamente `SELECT 1`, con timeout y cierre del cliente; no se corrieron suites contra Railway ni migraciones.
+
+- `ok=true`, `select1=true`, TLS **1.3**, `authorized=true`, hostname validado.
+- Servidor: `CN=localhost`, emisor `CN=root-ca`, SAN incluye `DNS:switchyard.proxy.rlwy.net`; vigencia 2026-12-29 06:39:28 UTC a 2029-03-28 06:39:28 UTC.
+- CA cargada y raíz presentada: huella SHA-256 coincidente `5F:F1:B1:10:18:53:B3:93:CE:80:10:8F:48:6C:BE:84:08:B9:24:EB:7E:93:20:B8:6D:06:98:4A:18:DC:D9:DE`, vigente hasta 2036-12-26 01:01:28 UTC.
+- GET HTTPS mediante Node, validación TLS normal, a `https://commerce.articulosreligiososgarpe.com/health`: **HTTP 503**. No hay evidencia de arranque exitoso de Medusa ni HTTP 200. El intento inicial mediante web no pudo acceder; el GET de Node sí devolvió ese código.
+
+Esto demuestra que la CA guardada permite verificar el PostgreSQL actual desde este entorno. No demuestra que el contenedor Coolify la esté recibiendo ni modifica su imagen, red o variables. El comando independiente `db-diagnose.cjs` permite comprobarlo dentro del contenedor actualizado, cargando el `medusa-config.js` completo de producción.
+
+### Pruebas y build ejecutados desde la raíz
+
+| Comando / comprobación | Resultado |
+| --- | --- |
+| `npm.cmd run typecheck` | PASS |
+| `npm.cmd run lint` | PASS sin advertencias |
+| `npm.cmd run test:unit` | PASS 70/70, incluidos MikroORM y dispatcher sin conexión; Node emite advertencia experimental de VM Modules |
+| `npm.cmd run test:deployment` | PASS final 19/19, cero omitidas |
+| Fixture TLS real con `pg.Client` | PASS: CA correcta + `SELECT 1`; rechaza CA incorrecta, SAN incorrecto y certificado vencido |
+| `npm.cmd run build` | PASS backend/Admin |
+| `npm.cmd run build:production` | PASS backend/Admin con placeholders; sin servicios |
+| `node --check infra/docker/db-diagnose.cjs` | PASS |
+| `git diff --exit-code -- compose.yaml` | PASS, Compose intacto |
+| `git diff --check` | PASS |
+| `npm.cmd run verify:release` | PASS 73 candidatos, sin `.env` reales, llaves privadas ni secretos locales conocidos |
+
+El fixture TLS es un servidor efímero loopback del protocolo mínimo PostgreSQL, no una instalación/base PostgreSQL. Genera certificados/llaves temporales mediante OpenSSL de Git para Windows dentro de `.cache`, los elimina al terminar y no los versiona. Puede omitirse si falta OpenSSL en otro entorno; **en esta ejecución no se omitió**. El primer intento de generar un certificado vencido con duración negativa fue rechazado por OpenSSL; se corrigió el fixture para usar fechas explícitas con `openssl ca`, y la suite completa pasó después.
+
+El nuevo script independiente solo permite una conexión de diagnóstico y `SELECT 1`, verifica TLS/hostname/vigencia y registra metadatos públicos; los fallos se reducen a etapa/código permitido. Su ejecución exige destino exacto mediante `--approve --expect-host --expect-database` antes de cargar la aplicación. No hay commit/push/deploy en esta tarea, ni cambios comerciales, MCP, Redis, Compose o credenciales. Pendiente publicar el árbol validado, construir el nuevo SHA en Coolify, confirmar CA en runtime, ejecutar el diagnóstico allí y verificar `/health` 200 con `APP_MAINTENANCE_MODE=false`.

@@ -28,6 +28,82 @@ Migraciones **no ejecutadas** ni autorizadas por este cambio. La preparación lo
 
 ## Corrección PostgreSQL TLS — 2026-12-29
 
+### Diagnóstico comprobado del commit 0982743 — 2026-12-29
+
+**Causa comprobada en código:** `git show 0982743:apps/backend/src/lib/environment.ts` no contiene soporte para `APP_DB_TLS_CA_BASE64`. Se evaluó ese archivo con una CA Base64 sintética: conserva `rejectUnauthorized=true` pero produce opciones sin `ca`. Por tanto, desplegar ese commit con solo Base64 configurado no agrega la confianza privada de Railway. El soporte Base64 del árbol actual debe incluirse en un nuevo commit antes de reconstruir; editar el archivo local o guardar variables no cambia la imagen anterior.
+
+**Comprobación real de solo lectura autorizada por la tarea actual:** con URL/CA del archivo privado y el helper compilado actualizado, `pg.Client` conectó al PostgreSQL Railway, ejecutó `SELECT 1` correctamente y cerró la sesión. TLS 1.3 autorizado, emisor `CN=root-ca`, certificado servidor vigente del 2026-12-29 al 2029-03-28 y SAN que cubre `switchyard.proxy.rlwy.net`. La CA tiene huella SHA-256 `5F:F1:B1:10:18:53:B3:93:CE:80:10:8F:48:6C:BE:84:08:B9:24:EB:7E:93:20:B8:6D:06:98:4A:18:DC:D9:DE` y vence el 2036-12-26. No se ejecutaron migraciones ni operaciones de negocio. El GET HTTPS al `/health` público respondió **503**, no 200: el despliegue aún requiere actualizarse y verificar el arranque. Esta sesión diagnóstica no inspecciona las variables reales del contenedor Coolify.
+
+### Script independiente pg.Client y SELECT 1
+
+El Dockerfile copia `/app/ops/db-diagnose.cjs`. El script carga `medusa-config.js` **compilado** de la aplicación, usa `@medusajs/framework/pg` y las mismas opciones TLS. Rechaza que la URL sobrescriba la CA o la política de verificación. No inicializa módulos, no usa Redis y no tiene comandos de migración. Exige destino exacto para evitar conectar por error a otra base:
+
+```sh
+node /app/ops/db-diagnose.cjs --approve --expect-host switchyard.proxy.rlwy.net --expect-database railway
+```
+
+Usar esos host/base solo si siguen coincidiendo con `DATABASE_URL` de la aplicación; si cambiaron, sustituirlos. El comando verifica TLS autorizado, cadena mediante Node/OpenSSL, vigencia y hostname, ejecuta únicamente `SELECT 1` y cierra el cliente. Informa `ok=true`, `select1=true`, protocolo y metadatos públicos de la cadena (emisor, sujeto, SAN, fechas y huellas). En fallo informa únicamente código y etapa (`configuration`, `connect`, `certificate`, `select-1`), nunca contraseña, URL, PEM ni mensajes crudos del proveedor. Límites: conexión 15 segundos y consulta 10 segundos. El comprobador anterior `db-config-check.cjs` sigue siendo offline y no ejecuta SQL.
+
+### Cobertura de conexiones PostgreSQL
+
+| Ruta instalada en Medusa 2.25.6 | Configuración efectiva / comprobación |
+| --- | --- |
+| `pgConnectionLoader` / Knex compartido | `projectConfig.databaseDriverOptions.connection.ssl` pasa a `createPgConnection` y luego `pg.Client`; probado sin red |
+| Módulos internos y enlaces con MikroORM | Reutilizan `PG_CONNECTION` mediante `mikroOrmConnectionLoader`; `mikroOrmCreateConnection` conserva las opciones del Knex compartido; probado sin red |
+| Opciones de migración / MikroORM sin pool compartido | `MedusaAppLoader.prepareSharedResourcesAndDeps` entrega URL/driverOptions; `loadDatabaseConfig` y `mikroOrmCreateConnection` conservan la CA; probado sin ejecutar migraciones |
+| Pool adicional de dispatcher | `createDispatcherPool` toma la URL y driverOptions del proyecto; probado sin red |
+| Preflight y lock de migraciones del repositorio | Usan la URL normalizada y `connection.ssl` de la configuración compilada; tests con clientes simulados |
+| Diagnóstico independiente | `pg.Client` real, mismo `connection.ssl`, prueba TLS real y `SELECT 1` |
+
+La configuración actual no declara bases particulares en `modules[].options.database`. No agregar overrides `*_DATABASE_URL` / `*_DATABASE_DRIVER_OPTIONS` ni conexiones independientes sin revisar su propia política; los defaults de una conexión aislada no equivalen a esta configuración compartida. No se modifican módulos comerciales ni `node_modules`.
+
+### Siguiente despliegue
+
+Tras pasar las pruebas, publicar el árbol actualizado en un **nuevo commit**, sin `.local/coolify.env`, credenciales ni certificados privados. Coolify debe mostrar ese nuevo SHA, no `0982743`. Variables runtime/literales: `APP_DB_TLS_ENABLED=true`, `APP_DB_TLS_CA_BASE64` con el valor completo del archivo privado, `APP_DB_TLS_CA` y `APP_DB_TLS_CA_PATH` vacías, `APP_MAINTENANCE_MODE=false`, `NODE_ENV=production`, `PORT=9000`, `MEDUSA_WORKER_MODE=shared`, `APP_DEMO_MODE=true`; mantener URL PostgreSQL pública, Redis privado autenticado, secretos y CORS actuales. Para este Redis, conservar `APP_REDIS_ALLOW_PRIVATE_PLAINTEXT=true` dentro de la excepción demo. Overrides Redis vacíos heredan `REDIS_URL`.
+
+Reconstruir desde `/Dockerfile`, stage `runtime`; mantener HEALTHCHECK y pre/post deploy sin migraciones. Verificar log runtime `source=base64`, una CA y huella coincidente. Ejecutar primero el comprobador offline y después el diagnóstico anterior en Terminal de Medusa. Si esa imagen solo puede arrancar en mantenimiento temporal, diagnosticar allí y después cambiar a `APP_MAINTENANCE_MODE=false` y redeploy. No considerar resuelto hasta obtener `SELECT 1` exitoso dentro de Coolify y HTTP **200** en `/health` con Medusa activo. El perfil demo `shared`/Redis privado conserva las limitaciones comerciales ya documentadas.
+
+### CA en Base64 para Coolify — 2026-12-29
+
+El error `must provide readable PEM certificates` se produce **antes de conectar**: archivo ilegible o valor que no es PEM válido. Revisar delimitadores, comillas literales, saltos, texto OpenSSL/JSON/CSV añadido y mounts. No demuestra que Railway haya rechazado la CA.
+
+La variable **propia** `APP_DB_TLS_CA_BASE64` admite Base64 estándar del **PEM completo**, incluidos delimitadores. Definir **solo una** fuente entre `APP_DB_TLS_CA`, `APP_DB_TLS_CA_BASE64` y `APP_DB_TLS_CA_PATH`. Se valida alfabeto/padding canónico, se decodifica a texto, se normalizan CRLF/CR y saltos escapados `\n`/`\r\n` y se valida cada certificado con `crypto.X509Certificate`. Se admiten bundles, sin llaves privadas ni texto fuera de los bloques. Base64 no es cifrado.
+
+En el shell autenticado del **Postgres Railway**, tras confirmar imagen/ruta activa, exportar una sola CA pública sin texto descriptivo de OpenSSL:
+
+```sh
+openssl x509 -in /var/lib/postgresql/data/certs/root.crt -outform PEM | base64 | tr -d '\n'
+```
+
+No modifica el archivo. Si el administrador proporciona un bundle, codificar su archivo PEM completo (solo bloques de certificados), no usar `openssl x509` para exportar varios certificados. En PowerShell, partiendo del archivo auténtico fuera del repositorio:
+
+```powershell
+[Convert]::ToBase64String([IO.File]::ReadAllBytes("C:\ruta\fuera-del-repositorio\railway-ca.pem"))
+```
+
+En **Coolify → Medusa → Environment Variables → Normal view**, usar **Runtime=true, Buildtime=false, Is Literal=true**:
+
+| Name / Key | Value |
+| --- | --- |
+| `APP_DB_TLS_ENABLED` | `true` |
+| `APP_DB_TLS_CA_BASE64` | La línea Base64 anterior, sin comillas ni prefijo `base64:` |
+| `APP_DB_TLS_CA` | Vacío o eliminar |
+| `APP_DB_TLS_CA_PATH` | Vacío o eliminar |
+| `APP_MAINTENANCE_MODE` | `false` para la instancia operativa ya migrada |
+| `PORT` | `9000` |
+| `MEDUSA_WORKER_MODE` | `shared` |
+| `APP_DEMO_MODE` | `true`, requerido por el perfil vigente |
+
+Conservar `NODE_ENV=production`, URL pública TCP Railway, Redis privado autenticado, JWT/cookie, CORS y dominio actuales, detallados abajo. Publicar los cambios revisados con el procedimiento Git autorizado y reconstruir/desplegar ese commit: **Dockerfile** raíz `/Dockerfile`, stage `runtime`, puerto 9000 y pre/post deployment vacíos. No ejecutar migraciones para corregir TLS. Guardar variables sin recrear el contenedor no garantiza actualizar su entorno.
+
+El Dockerfile copia `.medusa/server` y recibe la CA **solo en runtime**. El wrapper de build vacía las tres fuentes de CA para no heredar certificados del host. No se copia confianza privada a capas ni se usa/modifica `compose.yaml`.
+
+Al cargar `medusa-config` en producción, `PostgreSQL TLS configuration` registra fuente (`base64`/`inline`/`file`/`public-trust`), cantidad, huellas SHA-256 y vigencia, sin PEM, Base64, ruta, URL ni credenciales. Los errores contienen solo fuente y motivo: `invalid-base64`, `invalid-pem` o `unreadable-file`. `node /app/ops/db-config-check.cjs` inspecciona el cliente `pg` real y permite comparar huellas sin conectar. `X509Certificate` valida estructura; no demuestra identidad remota.
+
+Para **verificar que la CA corresponde al PostgreSQL de Railway**, comparar su huella con la vía administrativa y ejecutar el preflight autorizado descrito abajo: `pg` exige cadena/vigencia/hostname válidos. Un handshake exitoso prueba que la cadena recibida es aceptada por la confianza configurada. Alternativa desde un entorno autorizado: `openssl s_client -starttls postgres -connect HOST_PUBLICO_TCP:PUERTO -CAfile railway-ca.pem -verify_hostname HOST_PUBLICO_TCP -verify_return_error`. No confiar automáticamente en una CA descargada de una conexión no verificada. No se ejecuta esta comprobación remota durante la entrega.
+
+**Mantenimiento y `/health`:** con `APP_MAINTENANCE_MODE=true`, Medusa está detenido deliberadamente y `/health` devuelve 503; el probe operativo usa `/maintenance/ready`. Para servir Medusa y su `/health` real, usar **`false`** y recrear el contenedor. Se probó que en `false` el healthcheck solicita `/health`, acepta 200 y rechaza 503. No se responde 200 simulando disponibilidad de una API detenida ni se desactiva el healthcheck.
+
 `SELF_SIGNED_CERT_IN_CHAIN` indica que el cliente no confía en la cadena que recibe. No demuestra por sí solo qué certificado usa la instancia ni si su hostname es válido. La corrección requiere la CA auténtica de **esa base de datos**, además de desplegar esta configuración.
 
 Los errores posteriores `Pg connection failed` y `Knex: Timeout acquiring a connection` son compatibles con un pool que no consigue abrir conexiones por ese fallo TLS. No aumentar el pool ni el timeout como corrección de confianza. Let's Encrypt del dominio Medusa termina el HTTPS de navegador/proxy; PostgreSQL TCP presenta un certificado distinto, emitido por su propia CA.

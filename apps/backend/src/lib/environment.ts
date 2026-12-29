@@ -43,27 +43,53 @@ function url(value: string, name: string, protocols: string[]): URL {
   return parsed
 }
 
-function databaseCa(env: Environment, tls: boolean): string | undefined {
+function normalizePem(value: string): string {
+  return value.replace(/\\r\\n/g, "\n").replace(/\\n/g, "\n").replace(/\r\n?/g, "\n").trim()
+}
+
+function databaseCa(env: Environment, tls: boolean) {
   const path = env.APP_DB_TLS_CA_PATH?.trim()
-  const inline = env.APP_DB_TLS_CA?.replace(/\\r\\n/g, "\n").replace(/\\n/g, "\n").trim()
-  if (path && inline) {
-    throw new MedusaError(MedusaError.Types.INVALID_ARGUMENT, "Set APP_DB_TLS_CA or APP_DB_TLS_CA_PATH, not both")
+  const inline = env.APP_DB_TLS_CA?.trim()
+  const base64 = env.APP_DB_TLS_CA_BASE64?.trim()
+  if ([path, inline, base64].filter(Boolean).length > 1) {
+    throw new MedusaError(MedusaError.Types.INVALID_ARGUMENT, "Set only one CA source: APP_DB_TLS_CA, APP_DB_TLS_CA_PATH or APP_DB_TLS_CA_BASE64, not both or multiple")
   }
-  if (!path && !inline) return undefined // Use Node's trusted public CAs.
+  const source = path ? "file" : inline ? "inline" : base64 ? "base64" : "public-trust"
+  if (source === "public-trust") return { ca: undefined, source, certificates: [] }
   if (!tls) {
     throw new MedusaError(MedusaError.Types.INVALID_ARGUMENT, "APP_DB_TLS_CA requires APP_DB_TLS_ENABLED=true")
   }
+  let reason = path ? "unreadable-file" : base64 ? "invalid-base64" : "invalid-pem"
   try {
-    const ca = (path ? readFileSync(path, "utf8") : inline!).replace(/\r\n/g, "\n").trim()
+    let raw = inline || ""
+    if (path) raw = readFileSync(path, "utf8")
+    if (base64) {
+      const encoded = base64.replace(/[ \t\r\n]/g, "")
+      // Buffer.from alone silently ignores malformed characters and padding.
+      if (!/^(?:[A-Za-z0-9+/]{4})*(?:[A-Za-z0-9+/]{2}==|[A-Za-z0-9+/]{3}=)?$/.test(encoded) || !encoded) {
+        throw new MedusaError(MedusaError.Types.INVALID_ARGUMENT, "Invalid Base64")
+      }
+      const decoded = Buffer.from(encoded, "base64")
+      if (decoded.toString("base64") !== encoded) {
+        throw new MedusaError(MedusaError.Types.INVALID_ARGUMENT, "Noncanonical Base64")
+      }
+      raw = decoded.toString("utf8")
+    }
+    reason = "invalid-pem"
+    const ca = normalizePem(raw)
     const certificates = ca.match(/-----BEGIN CERTIFICATE-----[\s\S]*?-----END CERTIFICATE-----/g)
     if (!certificates?.length || ca.replace(/-----BEGIN CERTIFICATE-----[\s\S]*?-----END CERTIFICATE-----/g, "").trim()) {
       throw new MedusaError(MedusaError.Types.INVALID_ARGUMENT, "Expected PEM certificates only")
     }
-    for (const certificate of certificates) new X509Certificate(certificate)
-    return ca
+    const diagnostics = certificates.map((pem) => {
+      const certificate = new X509Certificate(pem)
+      return { fingerprint256: certificate.fingerprint256, validFrom: certificate.validFrom, validTo: certificate.validTo }
+    })
+    return { ca, source, certificates: diagnostics }
   } catch {
     // Do not expose certificate contents, file paths or underlying parser errors.
-    throw new MedusaError(MedusaError.Types.INVALID_ARGUMENT, "APP_DB_TLS_CA / APP_DB_TLS_CA_PATH must provide readable PEM certificates")
+    throw new MedusaError(MedusaError.Types.INVALID_ARGUMENT,
+      `APP_DB_TLS_CA / APP_DB_TLS_CA_PATH / APP_DB_TLS_CA_BASE64 must provide readable PEM certificates (source=${source}, reason=${reason})`)
   }
 }
 
@@ -147,7 +173,7 @@ export function readEnvironment(env: Environment) {
   if (production && workerMode === "shared" && !demo) {
     throw new MedusaError(MedusaError.Types.INVALID_ARGUMENT, "Production requires separate server and worker modes unless APP_DEMO_MODE=true")
   }
-  const ca = databaseCa(env, tls)
+  const { ca, source, certificates } = databaseCa(env, tls)
   const ssl = tls
     ? { rejectUnauthorized: true, ...(ca ? { ca } : {}) }
     : false
@@ -159,6 +185,7 @@ export function readEnvironment(env: Environment) {
 
   return {
     databaseUrl,
+    databaseTlsDiagnostics: { enabled: tls, rejectUnauthorized: tls, source, customCaCount: certificates.length, certificates },
     databaseDriverOptions: { connection: { ssl }, pool: { min: poolMin, max: poolMax } },
     redisUrl: redis("REDIS_URL"),
     cacheRedisUrl: redis("CACHE_REDIS_URL"),

@@ -23,6 +23,7 @@ const result = spawnSync(process.execPath, [path.join(root, "scripts", "medusa.c
     APP_PUBLIC_URL: "https://build.example.invalid",
     APP_DB_TLS_ENABLED: "true",
     APP_DB_TLS_CA: "",
+    APP_DB_TLS_CA_BASE64: "",
     APP_DB_TLS_CA_PATH: "",
     APP_DB_POOL_MIN: "0",
     APP_DB_POOL_MAX: "5",

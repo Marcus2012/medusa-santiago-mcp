@@ -6,10 +6,15 @@ loadEnv(process.env.NODE_ENV || "development", process.cwd())
 
 const env = readEnvironment(process.env)
 
+if (process.env.NODE_ENV === "production") {
+  // Allowlisted diagnostics only; no URL, credentials, PEM, Base64 or file path.
+  console.info("PostgreSQL TLS configuration:", JSON.stringify(env.databaseTlsDiagnostics))
+}
+
 module.exports = defineConfig({
   projectConfig: {
     databaseUrl: env.databaseUrl,
-    // Medusa 2.25.6 forwards connection.ssl to Knex/pg; APP_DB_TLS_CA is read
+    // Medusa 2.25.6 forwards connection.ssl to Knex/pg; APP_DB_TLS_CA* is read
     // by readEnvironment, which also removes conflicting URL sslmode options.
     databaseDriverOptions: env.databaseDriverOptions,
     redisUrl: env.redisUrl,

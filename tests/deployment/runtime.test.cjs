@@ -101,11 +101,11 @@ test("port accepts 9000 and rejects malformed/out-of-range values", () => {
 
 test("healthcheck accepts 200 and refuses 503 without curl or Docker", async () => {
   let code = 200
-  const server = http.createServer((_, response) => { response.writeHead(code); response.end() })
+  const server = http.createServer((request, response) => { assert.equal(request.url, "/health"); response.writeHead(code); response.end() })
   server.listen(0, "127.0.0.1")
   await once(server, "listening")
   try {
-    const settings = { PORT: String(server.address().port) }
+    const settings = { PORT: String(server.address().port), APP_MAINTENANCE_MODE: "false" }
     assert.equal(await healthcheck(settings), 0)
     code = 503
     assert.equal(await healthcheck(settings), 1)

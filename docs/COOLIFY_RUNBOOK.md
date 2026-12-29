@@ -117,6 +117,7 @@ En **Environment Variables**, usar `.env.coolify.example` como plantilla. Para *
 | `DATABASE_URL` | **URL pública TCP de Railway**, con credencial de la BD Medusa objetivo | Sí, secreto |
 | `APP_DB_TLS_ENABLED` | `true` | Sí |
 | `APP_DB_TLS_CA` | Certificado **CA** PEM de confianza si el servidor no encadena a CA pública; multilinea o `\n` escapados | Según certificado |
+| `APP_DB_TLS_CA_BASE64` | Alternativa de una línea: Base64 estándar del PEM completo; definir solo una fuente CA/CA_BASE64/CA_PATH | Opcional |
 | `APP_DB_TLS_CA_PATH` | Alternativa: ruta absoluta de CA montada, p. ej. `/run/certs/railway-ca.pem`; dejar vacío si usas CA inline | Opcional |
 | `APP_DB_POOL_MIN` | `0` | Sí |
 | `APP_DB_POOL_MAX` | `5` por pool/proceso; medir conexiones reales totales | Sí |

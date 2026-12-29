@@ -31,8 +31,10 @@ COPY --from=runtime-dependencies --chown=node:node /app/apps/backend/node_module
 COPY --from=build --chown=node:node /app/apps/backend/.medusa/server ./apps/backend
 COPY --chown=node:node infra/docker/runtime.cjs infra/docker/runtime-options.cjs infra/docker/migrate.cjs infra/docker/preflight.cjs infra/docker/healthcheck.cjs ./ops/
 # Node's public trust store is built in. Railway's private CA is supplied only
-# at runtime via APP_DB_TLS_CA or a mounted APP_DB_TLS_CA_PATH, never baked in.
+# at runtime via APP_DB_TLS_CA, APP_DB_TLS_CA_BASE64 or a mounted
+# APP_DB_TLS_CA_PATH, never baked in.
 COPY --chown=node:node infra/docker/db-config-check.cjs ./ops/
+COPY --chown=node:node infra/docker/db-diagnose.cjs ./ops/
 RUN mkdir -p /app/apps/backend/static /app/.cache /tmp/medusa-config \
     && chown -R node:node /app/apps/backend/static /app/.cache /tmp/medusa-config
 ENV XDG_CONFIG_HOME=/tmp/medusa-config XDG_CACHE_HOME=/app/.cache

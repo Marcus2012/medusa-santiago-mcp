@@ -246,3 +246,82 @@ Esto demuestra que la CA guardada permite verificar el PostgreSQL actual desde e
 El fixture TLS es un servidor efímero loopback del protocolo mínimo PostgreSQL, no una instalación/base PostgreSQL. Genera certificados/llaves temporales mediante OpenSSL de Git para Windows dentro de `.cache`, los elimina al terminar y no los versiona. Puede omitirse si falta OpenSSL en otro entorno; **en esta ejecución no se omitió**. El primer intento de generar un certificado vencido con duración negativa fue rechazado por OpenSSL; se corrigió el fixture para usar fechas explícitas con `openssl ca`, y la suite completa pasó después.
 
 El nuevo script independiente solo permite una conexión de diagnóstico y `SELECT 1`, verifica TLS/hostname/vigencia y registra metadatos públicos; los fallos se reducen a etapa/código permitido. Su ejecución exige destino exacto mediante `--approve --expect-host --expect-database` antes de cargar la aplicación. No hay commit/push/deploy en esta tarea, ni cambios comerciales, MCP, Redis, Compose o credenciales. Pendiente publicar el árbol validado, construir el nuevo SHA en Coolify, confirmar CA en runtime, ejecutar el diagnóstico allí y verificar `/health` 200 con `APP_MAINTENANCE_MODE=false`.
+
+
+## Inventario de esquema Railway ? 2026-12-29
+
+Tras confirmar el operador que la base es exclusiva para Medusa y no tiene backup, se consultaron identidad, cat?logo de relaciones y presencia de tablas mediante pg con TLS verificado, dentro de BEGIN READ ONLY seguido de ROLLBACK. Resultado: base railway, esquema public, search_path habitual, cero tablas/vistas/secuencias/foreign tables de usuario en el cat?logo; tax_provider, payment_provider y region_country ausentes. La base inspeccionada no est? inicializada para Medusa. No se leyeron filas comerciales ni se ejecutaron migraciones o escrituras. No existe a?n un respaldo verificado; el inventario no sustituye un backup. Pendiente respaldo inicial y autorizaci?n expl?cita de migraciones, conforme a AGENTS.md.
+
+
+## Inicializacion Railway autorizada por el usuario - 2026-12-29
+
+El usuario autorizo explicitamente preparar el respaldo y aplicar migraciones sobre la base railway exclusiva de Medusa. Tambien confirmo que puede abrir Terminal de Coolify para la fase que necesita Redis privado. No se modificaron servicios Contabo/Coolify desde este entorno, Compose, codigo comercial, MCP, dependencias o lockfile.
+
+### Respaldo inicial ejecutado
+
+Se confirmo PostgreSQL remoto 18.7 (Debian 18.7-1.pgdg13+5), con cero tablas de usuario antes de migrar. No habia pg_dump/pg_restore en PATH. Se descargaron binarios portatiles EDB 18.7-4 dentro de .cache/pg-tools, verificados contra el SHA-256 oficial c9bf7cec5fc3943bd89a3212db22d23394b1b14fa021432395bd1cbd05e77347. Se extrajeron unicamente pg_dump.exe, pg_restore.exe y DLL de cliente (30 archivos); no se instalo un servidor PostgreSQL ni Docker ni se creo una base local. Fuente consultada: https://www.enterprisedb.com/download-postgresql-binaries y sidecar https://get.enterprisedb.com/postgresql/postgresql-18.7-4-windows-x64-binaries.zip.sha256.
+
+pg_dump 18.7 ejecuto un backup CUSTOM con snapshot serializable-deferrable, lock-wait-timeout=10s y TLS libpq verify-full con la CA confirmada. Credenciales suministradas solo por entorno del proceso, nunca argumentos. Archivo privado: backups/railway-initial-20261229/railway-before-medusa.dump (860 bytes; la base estaba vacia). Creado 2026-12-29T18:21:24.787Z; SHA-256 623d20515e0bdec199c66dad89b0611d799b66fb4045169c26b2c79dd691da2e. pg_restore --list y extraccion completa del archivo a SQL pasaron. Esto verifica lectura/integridad estructural del backup, NO es una restauracion real ejecutada. Manifest y SQL de verificacion conservados junto al backup, todos ignorados por Git. Referencia: railway-before-medusa-20261229-sha256-623d20515e0bdec199c66dad89b0611d799b66fb4045169c26b2c79dd691da2e.
+
+### Esquema y enlaces ejecutados
+
+Se uso infra/docker/migrate.cjs con --approve, host/base esperados, referencia del backup y advisory lock 731427900. El callback llamo al CLI oficial instalado Medusa 2.25.6 desde la aplicacion compilada con db:migrate --skip-scripts --execute-safe-links --concurrency 1. El wrapper comprobo nuevamente que la base seguia vacia antes de escribir. Exit code 0, esquema y sincronizacion segura de enlaces completados; 192 migraciones registradas por el log. No se ejecuto db:setup, seeds ni invitaciones Admin.
+
+El CLI tambien ejecuto su fase oficial de indices de busqueda: el subproceso cargo modulos y emitio avisos de Redis inaccesible en el placeholder local 127.0.0.1:1, pero reporto Search indexes already up-to-date y termino con codigo 0. No se cambio el Redis real ni se abrio su puerto privado. Los scripts de migracion de datos se omitieron expresamente en esta fase y siguen pendientes dentro de Coolify, donde Redis es accesible. No presentar esta fase como db:migrate completo con scripts.
+
+Verificacion posterior ejecutada en transaccion de solo lectura (2026-12-29T18:29:00.855Z): 150 tablas de usuario, 192 entradas en mikro_orm_migrations; presentes tax_provider, payment_provider, region_country, currency, locale, fulfillment_provider, notification_provider, product, customer, store y order. script_migrations aun no existe, consistente con scripts pendientes. TLS activo TLSv1.3. Lock del wrapper liberado al finalizar. Log privado: .local/migration-schema-20261229.log.
+
+### Validaciones y siguiente paso pendiente
+
+Antes de operar: npm.cmd run test:deployment PASS 19/19. pg_dump --version y pg_restore --version: 18.7. node --check sobre runners privados: PASS. npm.cmd run verify:release: PASS 73 candidatos, sin secretos ni archivos privados. No se recompilo ni se cambiaron fuentes de aplicacion: se uso el artefacto ya validado de f50ccc9.
+
+Se pidio al operador mantener APP_MAINTENANCE_MODE=true, desplegar el mismo commit y ejecutar en Terminal el comando guardado en .local/coolify-finish-migrations.txt. Ese comando usa runtime.cjs migrate con --approve, destino fijo y la referencia real del backup, sin skip-scripts; revisara el esquema idempotentemente y completara los scripts oficiales con Redis privado. Aun no se recibio el resultado. Despues de exito, cambiar mantenimiento a false, redeploy y verificar /health 200. No se declara completada la inicializacion operativa ni HTTP 200 mientras esos pasos esten pendientes.
+
+Comprobacion HTTPS posterior: /maintenance/ready = HTTP 200; /health = HTTP 503. El contenedor esta disponible para Terminal en mantenimiento; no representa Medusa activo. Sigue pendiente recibir salida de los scripts finales ejecutados por el operador.
+
+
+## Scripts finales ejecutados en Coolify por el operador - 2026-12-29
+
+El operador aporto la salida del wrapper runtime.cjs migrate con destino y backup correctos. El log confirma esquema y enlaces al dia, conexiones Redis establecidas, indices de busqueda al dia y Migration scripts completed a las 18:32:03. La sesion volvio al prompt sin error visible. Una consulta posterior de solo lectura verifico seis filas en script_migrations, todas con finished_at informado: backfill-refund-status, normalizacion de moneda, enlaces de opciones, shipping profile, proveedor de impuestos y reconciliacion de stock. Los otros cuatro scripts listados pertenecen a RBAC/cloud RBAC y se omiten mediante isDisabled cuando RBAC no esta instalado, segun el codigo oficial inspeccionado. No se alteraron marcadores ni se ejecutaron scripts manualmente fuera del CLI.
+
+Inicializacion de esquema, enlaces y scripts aplicables completada. Falta activar Medusa con APP_MAINTENANCE_MODE=false, redeploy y comprobar /health HTTP 200. No hubo otro commit ni cambios de codigo en esta comprobacion.
+
+
+## Arranque confirmado tras salir de mantenimiento - 2026-12-29
+
+El operador mostro /app/login cargado por HTTPS tras el redeploy. GET HTTPS independiente a /health el 2026-12-29T18:36:11.322Z: HTTP 200, cuerpo "OK". Inicializacion y arranque de Medusa verificados. No se probo login de administrador, flujo comercial, pagos ni recuperacion; no se creo cuenta Admin en esta comprobacion.
+
+
+## Diagnostico de aceptacion de invitacion Admin - 2026-12-29
+
+El operador reporto formulario de invitacion con mensaje generico. Sus logs muestran POST /auth/user/emailpass/register HTTP 200 y POST /admin/invites/accept HTTP 401 (no se comprobo un error 500). Consultas de solo lectura verificaron cero usuarios para el correo solicitado, una invitacion vigente sin aceptar y una identidad emailpass sin user_id asociado. No se consultaron hashes de contrasena ni se modificaron registros. El token guardado tiene 288 caracteres; no se imprimio su valor. El flujo oficial captura excepciones de aceptacion y devuelve Unauthorized, por lo que el log HTTP aportado no identifica la causa interna.
+
+Se inspeccionaron dashboard invite, middlewares, workflow accept-invite y validateInviteToken del User Module. Se preparo .local/check-admin-invite-command.txt, ignorado por Git: comprobacion temporal de solo lectura para ejecutar en Terminal Coolify, validar firma del token guardado con JWT configurado y devolver solo booleanos/metadatos. Sintaxis JavaScript comprobada con vm.Script; no ejecutada aun dentro del contenedor ni considerada solucion. Pendiente salida del operador para distinguir enlace/token y fallo de workflow. No se cambiaron core, autenticacion, permisos ni contrasenas.
+
+
+## Comprobacion de invitacion y procedimiento administrativo oficial preparado - 2026-12-29
+
+La captura del diagnostico ejecutado en Coolify informa inviteFound=true, accepted=false, unexpired=true, storedTokenLength=288 y storedSignatureValid=true. Esto valida el token almacenado con la configuracion actual, no compara el token de la URL del navegador ni identifica por si solo la excepcion oculta por HTTP 401.
+
+Dado que existe una identidad emailpass sin usuario y la contrasena anterior fue expuesta, se preparo un procedimiento temporal privado en .local/complete-admin-account-command.txt. Se ejecuta con medusa exec dentro del contenedor, verifica destino, correo exacto, ausencia de usuario, una invitacion activa y una identidad correspondiente; valida la invitacion mediante User Module; actualiza la contrasena mediante Auth Module updateProvider; ejecuta acceptInviteWorkflow oficial y verifica la vinculacion. No escribe SQL manual ni modifica core o rutas HTTP. Si ya existe usuario, no lo duplica ni cambia su contrasena. En fallo devuelve etapa, bandera passwordChanged y mensaje redactado.
+
+La contrasena nueva se introduce dos veces con read -s desde /dev/tty (minimo 16 caracteres), solo en el entorno de un proceso CLI; no queda en archivos, argumentos, historial ni logs previstos. Sintaxis CJS y Bash comprobadas. Cuatro comprobaciones aisladas con mocks pasaron: exito, cuenta ya existente, destino incorrecto y redaccion de errores de workflow. El procedimiento no se ha ejecutado contra produccion; aun no se declara creada la cuenta. Pendiente ejecucion del operador y resultado seguro.
+
+
+## Correccion del contrato de exportacion de medusa exec - 2026-12-29
+
+La salida del operador mostro File doesn't default export a function to execute antes de que el CLI cargara recursos y ejecutara el callback. El procedimiento anterior usaba module.exports=function; fue un error del helper preparado. El dynamicImport instalado devuelve require del CJS y exec consume .default, por lo que la exportacion correcta es exports.default=function. No se atribuye este fallo a la base, TLS ni al operador.
+
+Se corrigieron el helper privado y el procedimiento de copia. Prueba con dynamicImport real: exportacion anterior default=undefined, exportacion corregida default=function. Cuatro checks aislados del helper corregido pasaron (exito, ya existente, destino incorrecto y fallo redactado), mas node --check. Se preparo .local/fix-admin-export-command.txt: cambia la linea en el contenedor, comprueba el export con el cargador real y ejecuta el wrapper de contrasena oculta. Todavia no se ejecuta la funcion en produccion ni se declara creada la cuenta.
+
+
+## Repeticion de preflight de contrasena: diagnostico de transporte - 2026-12-29
+
+El operador reporto dos ejecuciones con export corregido que alcanzaron preflight y devolvieron passwordChanged=false y longitud insuficiente. No se asume una contrasena concreta ni se pide compartirla. Se preparo un wrapper privado con IFS= read -s, conservacion de espacios, confirmacion doble y verificacion anterior al CLI que muestra solo presencia y cantidad de caracteres; rechaza entradas menores de 16 antes de cargar Medusa. Se transfiere como payload Base64 de codigo sin credenciales para evitar alteraciones del pegado multilinea.
+
+Bash -n PASS. Cuatro casos aislados de transporte/umbral (0, 15, 16 y 24 caracteres sinteticos) PASS; roundtrip del payload contra el wrapper local PASS. No se ejecuto en produccion y no se cambio ninguna cuenta. Pendiente recibir charactersReceived y el resultado del CLI para distinguir entrada incompleta de perdida durante la carga.
+
+
+## Cuenta administradora completada - 2026-12-29
+
+El operador ejecuto el procedimiento oficial desde Coolify con una contrasena nueva de 20 caracteres introducida de forma oculta. Salida a las 19:10:53: ok=true, accountCreated=true, passwordChanged=true, identityLinked=true y Finished executing script. Una consulta posterior de solo lectura confirmo exactamente un usuario activo para el correo solicitado, con identidad emailpass vinculada al mismo user_id. No se consultaron hashes, contrasenas o tokens. No se cambio core, rutas de autenticacion ni logica comercial. Creacion de cuenta completada; pendiente que el operador compruebe su inicio de sesion en el navegador con la nueva contrasena.
